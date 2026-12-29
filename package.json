@@ -100,7 +100,7 @@
     "@types/yazl": "^3.3.1",
     "electron": "43.10.1",
     "tsx": "^4.23.1",
-    "typescript": "^5.9.3",
+    "typescript": "^7.1.2",
     "vitest": "^4.1.12",
     "@electron-forge/core": "8.1.2"
   }
