@@ -46,8 +46,10 @@ This roadmap tracks research-workstation capabilities that should move from Dori
    - Originals, extracted Markdown, JSONL chunks, and a machine-readable exact-source evidence audit live under `citations/`.
    - Paper review receives bounded candidate passages while preserving missing, stale, and no-match states; candidates are never labeled as proof of support.
 
-8. **Visual document maps**
-   - Generate and persist navigable maps of claims, sections, dependencies, and cited sources.
+8. **Visual document maps** — Research Atlas implemented
+   - Navigate source-anchored arguments, structural and explicit references, inferred proof links, and exact local citation passages.
+   - Preserve immutable snapshots, human relationship decisions and traceable downstream revision-impact paths.
+   - Request optional snapshot-bound targeted AI review; building the graph requires no provider. See [Research Atlas](RESEARCH_ATLAS.md) for parser boundaries.
 
 9. **Mobile workspace controls**
    - Provide compact project, file, chat, context, and compilation controls without reducing desktop functionality.

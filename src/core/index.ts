@@ -16,3 +16,6 @@ export * from './source-inventory.js';
 export * from './submission.js';
 export * from './document-history.js';
 export * from './compile-diagnostics.js';
+
+export * from './research-atlas.js';
+export * from './research-atlas-store.js';

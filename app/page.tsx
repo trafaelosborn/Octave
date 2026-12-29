@@ -5,6 +5,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { Icon } from './components/Icon';
 import { PdfPane } from './components/PdfPane';
 import { ProviderSettingsDialog } from './components/ProviderSettingsDialog';
+import { AtlasPanel } from './components/AtlasPanel';
 import { HistoryPanel } from './components/HistoryPanel';
 import { RevisionPanel } from './components/RevisionPanel';
 import { ReviewMemoPanel } from './components/ReviewMemoPanel';
@@ -113,6 +114,7 @@ export default function OctavePage() {
   const [revision, setRevision] = useState<RevisionPreview | null>(null);
   const [includedLines, setIncludedLines] = useState<Set<string>>(new Set());
   const [railView, setRailView] = useState<RailView>('files');
+  const [atlasRoot, setAtlasRoot] = useState('');
   const [workView, setWorkView] = useState<WorkView>('editor');
   const [railOpen, setRailOpen] = useState(false);
   const [fileFilter, setFileFilter] = useState('');
@@ -234,6 +236,7 @@ export default function OctavePage() {
     try {
       workspaceRef.current = workspaceId;
       setActiveWorkspaceId(workspaceId);
+      setAtlasRoot('');
       window.localStorage.setItem('octave:workspace', workspaceId);
       setError('');
       setPdfUrl('');
@@ -418,7 +421,7 @@ export default function OctavePage() {
     if (generation === documentGeneration.current && workspaceRef.current === activeWorkspaceId) setFiles(data.files);
   }
 
-  async function loadDocument(documentPath: string, workspaceId = activeWorkspaceId, focusLine?: number, alreadyLocked = false): Promise<void> {
+  async function loadDocument(documentPath: string, workspaceId = activeWorkspaceId, focusLine?: number, alreadyLocked = false, expectedHash?: string): Promise<void> {
     if (workspaceId !== workspaceRef.current) return;
     if (!alreadyLocked) {
       if (!allowDiscard()) return;
@@ -432,6 +435,7 @@ export default function OctavePage() {
         pdfAvailable: boolean; readOnly: boolean; extractionWarnings: string[]; failedRevisionParentId?: string | null;
       }>(`/api/document?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}`);
       if (generation !== documentGeneration.current) return;
+      if (expectedHash && data.contentHash !== expectedHash) throw new Error('The source no longer matches this Atlas snapshot. Rebuild the Atlas or inspect its archived excerpt.');
       setSelectedPath(data.path);
       setDocumentExtension(data.extension);
       setDocumentReadOnly(data.readOnly);
@@ -1373,15 +1377,16 @@ export default function OctavePage() {
                 ['review', revision ? `Review (${revisionHunks.length})` : 'Review'],
                 ...(activeReview ? [['memo', 'Memo'] as [WorkView, string]] : []),
                 ['history', 'History'],
+                ['atlas', 'Atlas'],
                 ['submission', 'Submission'],
                 ['log', 'Log'],
                 ['pdf', 'PDF'],
               ] as Array<[WorkView, string]>).map(([view, label]) => (
-                <button key={view} className={workView === view ? 'active' : ''} onClick={() => view === 'submission' ? openSubmissionDesk().catch(showError) : setWorkView(view)}>{label}</button>
+                <button key={view} className={workView === view ? 'active' : ''} onClick={() => { if (view === 'submission') { void openSubmissionDesk().catch(showError); return; } if (view === 'atlas' && !atlasRoot) setAtlasRoot(/\.(tex|md)$/i.test(selectedPath) && !selectedPath.toLowerCase().startsWith('citations/') ? selectedPath : files.find(f => /\.(tex|md)$/i.test(f.path) && !f.path.toLowerCase().startsWith('citations/'))?.path ?? ''); setWorkView(view); }}>{label}</button>
               ))}
             </nav>
 
-            <div className="workspace-grid">
+            <div className={workView === 'atlas' ? 'workspace-grid atlas-grid' : 'workspace-grid'}>
               <section className="primary-pane">
                 {workView === 'editor' && (
                   selectedPath ? (
@@ -1473,6 +1478,14 @@ export default function OctavePage() {
                     dirty={dirty} busy={saving || documentLoading || compiling} refresh={historyRefresh}
                     onCheckpoint={checkpoint} onRestore={restoreVersion}
                     onReload={() => loadDocument(selectedPath)}
+                  />
+                )}
+
+                {workView === 'atlas' && (
+                  <AtlasPanel key={activeWorkspaceId + ':' + atlasRoot} workspaceId={activeWorkspaceId} rootPath={atlasRoot}
+                    documents={files} onRootPath={setAtlasRoot} refresh={historyRefresh} dirty={dirty}
+                    busy={saving || documentLoading || compiling} provider={providerId} model={modelId}
+                    onOpenSpan={span => { void loadDocument(span.path, activeWorkspaceId, span.lineStart, false, span.fileHash).catch(showError); }}
                   />
                 )}
 

@@ -26,6 +26,7 @@ It began as the research environment inside [Doris](https://github.com/trafaelos
 - Produces document-wide edit proposals as selectable diff hunks. Nothing is written before review.
 - Compiles LaTeX with pdfLaTeX, LuaLaTeX, or Tectonic and keeps the PDF visible beside the source.
 - Audits citation keys, retrieves legitimate open full text when available, builds a source-bound evidence corpus under `citations/`, and generates citation-check reports in JSON and Markdown.
+- Builds an offline, source-traceable Research Atlas with interactive argument and citation maps, immutable revision comparisons, researcher-reviewed links, and optional targeted model review. See [Research Atlas](docs/RESEARCH_ATLAS.md).
 - Preflights a paper for submission and builds a bounded upload bundle with portal metadata, PDF, TeX dependencies, supplements, reports, and checksums.
 - Searches the workspace, extracts a LaTeX outline, and runs Python or R files into a bounded process log.
 - Constrains file targets for reads, writes, context loading, compilation, and execution to the selected workspace.

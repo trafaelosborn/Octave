@@ -366,7 +366,7 @@ export interface OutlineItem {
   line: number;
 }
 
-export type WorkView = 'editor' | 'chat' | 'review' | 'history' | 'memo' | 'submission' | 'log' | 'pdf';
+export type WorkView = 'editor' | 'chat' | 'review' | 'history' | 'atlas' | 'memo' | 'submission' | 'log' | 'pdf';
 export type RailView = 'files' | 'sources' | 'search' | 'chats' | 'reviews' | 'outline' | 'citations' | 'context';
 
 export type DesktopProviderId = ProviderStatus['id'];
