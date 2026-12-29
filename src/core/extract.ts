@@ -87,8 +87,9 @@ export async function extractDocument(
         maxZipEntries: 5_000,
       },
     });
-    const warnings = ast.warnings.map((warning) => warning.message).filter(Boolean);
-    const content = ast.toText().trim();
+    const rendered = await ast.to('text', { abortSignal: controller.signal, includeImages: false });
+    const warnings = [...new Set([...ast.warnings, ...rendered.messages].map((warning) => warning.message).filter(Boolean))];
+    const content = rendered.value.trim();
     if (!content) {
       warnings.push(extension === '.pdf'
         ? 'No selectable text was found. The PDF may contain scanned pages and require OCR.'

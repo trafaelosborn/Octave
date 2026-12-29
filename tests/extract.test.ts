@@ -33,20 +33,20 @@ describe('document extraction', () => {
     const file = path.join(root, 'paper.pdf');
     await fs.writeFile(file, '%PDF-test');
     parseOfficeMock.mockResolvedValue({
-      toText: () => 'A selectable research result',
+      to: async () => ({ value: 'A selectable research result', messages: [{ message: 'Text layout normalized' }] }),
       warnings: [{ message: 'Page order inferred' }],
     });
 
     const result = await extractDocument(file);
     expect(result).toMatchObject({ content: 'A selectable research result', kind: 'pdf' });
-    expect(result.warnings).toEqual(['Page order inferred']);
+    expect(result.warnings).toEqual(['Page order inferred', 'Text layout normalized']);
     expect(parseOfficeMock).toHaveBeenCalledWith(file, expect.objectContaining({ fileType: 'pdf', ocr: false }));
   });
 
   it('warns when a PDF has no selectable text', async () => {
     const file = path.join(root, 'scan.pdf');
     await fs.writeFile(file, '%PDF-scan');
-    parseOfficeMock.mockResolvedValue({ toText: () => '', warnings: [] });
+    parseOfficeMock.mockResolvedValue({ to: async () => ({ value: '', messages: [] }), warnings: [] });
 
     const result = await extractDocument(file);
     expect(result.warnings.join(' ')).toContain('require OCR');
