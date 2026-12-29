@@ -42,3 +42,16 @@ it.skipIf(process.platform === 'win32')('never links a workspace symlink to an o
     expect((await parseCompileDiagnostics('link.tex:7: Error',paper,root))[0]?.path).toBeUndefined();
   } finally { await fs.rm(external,{recursive:true,force:true}); }
 });
+
+it('resolves a workspace-directory alias before determining whether a diagnostic is local', async () => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(),'octave-diag-alias-'));
+  const alias = path.join(outer,'alias');
+  try {
+    await fs.symlink(root,alias,process.platform === 'win32' ? 'junction' : 'dir');
+    const throughAlias = path.join(alias,'paper.tex');
+    expect(await parseCompileDiagnostics(`./paper.tex:7: Error\n${throughAlias}:8: Error`,throughAlias,alias)).toEqual([
+      {severity:'error',message:'Error',path:'paper.tex',line:7},
+      {severity:'error',message:'Error',path:'paper.tex',line:8},
+    ]);
+  } finally { await fs.rm(outer,{recursive:true,force:true}); }
+});
