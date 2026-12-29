@@ -6,6 +6,7 @@ export function RevisionPanel({
   revision,
   includedHunks,
   busy,
+  applyBlocked = false,
   onToggleHunk,
   onIncludeAll,
   onExcludeAll,
@@ -15,6 +16,7 @@ export function RevisionPanel({
   revision: RevisionPreview | null;
   includedHunks: ReadonlySet<string>;
   busy: boolean;
+  applyBlocked?: boolean;
   onToggleHunk: (hunkId: string) => void;
   onIncludeAll: () => void;
   onExcludeAll: () => void;
@@ -58,11 +60,12 @@ export function RevisionPanel({
         <button className="text-button" onClick={onExcludeAll}>Exclude all</button>
         <span className="toolbar-spacer" />
         <button className="button button-quiet" onClick={onDiscard} disabled={busy}>Discard proposal</button>
-        <button className="button button-primary" onClick={onApply} disabled={busy || includedHunks.size === 0}>
+        <button className="button button-primary" onClick={onApply} disabled={busy || applyBlocked || includedHunks.size === 0}>
           {busy ? 'Applying...' : 'Apply selected changes'}
         </button>
       </div>
 
+      {applyBlocked && <p className="history-notice">The manuscript has unsaved edits or a different saved version. Save or reload, then request a fresh proposal before applying changes.</p>}
       <div className="hunk-list">
         {hunks.map((hunk, index) => (
           <DiffHunkCard

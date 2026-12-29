@@ -14,3 +14,4 @@ export * from './path.js';
 export * from './review.js';
 export * from './source-inventory.js';
 export * from './submission.js';
+export * from './document-history.js';

@@ -92,6 +92,8 @@ export function materializeRevision(
   hunks: DiffHunk[],
   includedHunks: ReadonlySet<string>,
 ): string {
+  if (!includedHunks.size) return before;
+  if (hunks.length && hunks.every((hunk) => includedHunks.has(hunk.id))) return after;
   const beforeLines = splitLines(before);
   const afterLines = splitLines(after);
   const result: string[] = [];
@@ -106,7 +108,7 @@ export function materializeRevision(
   }
 
   result.push(...beforeLines.slice(beforeCursor));
-  return result.join('\n');
+  return result.join(before.includes('\r\n') && !before.replace(/\r\n/g, '').includes('\n') ? '\r\n' : '\n');
 }
 
 function buildDiffOperations(beforeLines: string[], afterLines: string[]): DiffOperation[] {
