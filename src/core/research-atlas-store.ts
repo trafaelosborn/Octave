@@ -9,13 +9,13 @@ const ID=/^\d{13}-[a-f0-9-]{36}$/;
 const NODE=/^[a-f0-9]{32}$/;
 const samePath=(a:string,b:string)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
 async function directory(root:string, entry:string, create:boolean):Promise<string|null>{
-  let dir=await fs.realpath(root);
+  let dir=await fs.realpath(/* turbopackIgnore: true */ root);
   for(const part of ['.octave','research-atlas',atlasId(process.platform==='win32'?entry.toLowerCase():entry)]){
-    const next=path.join(dir,part);
+    const next=path.join(/* turbopackIgnore: true */ dir,part);
     if(create)await fs.mkdir(next).catch(e=>{if(e.code!=='EEXIST')throw e;});
     try{
       const stat=await fs.lstat(next);
-      if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(await fs.realpath(next),next))throw new Error('Unsafe Atlas storage directory.');
+      if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(await fs.realpath(/* turbopackIgnore: true */ next),next))throw new Error('Unsafe Atlas storage directory.');
     }catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'&&!create)return null;throw e;}
     dir=next;
   }
