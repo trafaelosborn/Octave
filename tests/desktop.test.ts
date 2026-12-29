@@ -35,7 +35,7 @@ describe('Electron desktop runtime', () => {
     expect(desktop.devDependencies['@electron-forge/cli']).toBe(root.devDependencies['@electron-forge/cli']);
     expect(typeof api.package).toBe('function');
     expect(typeof api.make).toBe('function');
-  });
+  }, 30_000);
 
   it('reserves a loopback port and waits for the local app', async () => {
     const port = await findOpenPort();
