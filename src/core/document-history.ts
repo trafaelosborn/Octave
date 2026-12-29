@@ -18,6 +18,8 @@ export interface RevisionAttribution {
   instruction: string;
   selectedHunks: string[];
   totalHunks: number;
+  /** Optional for legacy hunk-only revision records. Coordinates are 1-based. */
+  lineSelection?: { ranges: Array<{ kind: 'add' | 'remove'; start: number; end: number }>; accepted: number; total: number };
 }
 export interface DocumentVersionMeta {
   schema: 1;
@@ -205,13 +207,84 @@ async function replaceSource(target: Target, next: State, previous: State | null
   }
 }
 
+export interface CompilationReceipt {
+  schema: 1;
+  sourceHash: string;
+  state: 'building' | 'failed' | 'success';
+  artifact?: { size: number; mtimeMs: number; ctimeMs: number };
+}
+
+/** Compilation participates in the same per-manuscript lock as saves and restores.
+ * The receipt survives reloads but is not itself an immutable manuscript version. */
+export async function withDocumentCompilation<T>(root: string, input: string, expectedHash: string | undefined,
+  action: (context: {
+    absolute: string; relative: string; sourceHash: string;
+    assertUnchanged: () => Promise<void>;
+    receipt: (state: CompilationReceipt['state'], artifact?: CompilationReceipt['artifact']) => Promise<void>;
+  }) => Promise<T>): Promise<T> {
+  if (expectedHash !== undefined) assertExpectedHash(expectedHash, false);
+  return withDocumentLock(root, input, async (target, dirs) => {
+    const current = await requireCurrent(target);
+    if (expectedHash !== undefined) assertMatches(current, expectedHash);
+    const assertUnchanged = async () => {
+      const fresh = await resolveTarget(root, input);
+      if (fresh.absolute !== target.absolute || fresh.canonicalPath !== target.canonicalPath) throw new DocumentConflictError();
+      assertMatches(await requireCurrent(fresh), current.hash);
+    };
+    const receipt = async (state: CompilationReceipt['state'], artifact?: CompilationReceipt['artifact']) => {
+      const file = path.join(dirs.directory, 'compile-receipt.json');
+      const temp = path.join(dirs.directory, '.' + randomUUID() + '.tmp');
+      try {
+        await writeDurable(temp, Buffer.from(JSON.stringify({ schema: 1, sourceHash: current.hash, state, ...(artifact ? { artifact } : {}) })), 0o600);
+        await fs.rename(temp, file);
+      } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
+    };
+    return action({ absolute: target.absolute, relative: target.relative, sourceHash: current.hash, assertUnchanged, receipt });
+  });
+}
+
+export async function readCompilationReceipt(root: string, input: string): Promise<CompilationReceipt | null> {
+  const target = await resolveTarget(root, input);
+  const dirs = await historyDirs(target, false);
+  if (!dirs) return null;
+  let raw: Buffer;
+  try { raw = await readBoundedFile(path.join(dirs.directory, 'compile-receipt.json'), 4096); }
+  catch (error) { if (isCode(error, 'ENOENT')) return null; throw error; }
+  const value = JSON.parse(raw.toString('utf8')) as CompilationReceipt;
+  if (!value || value.schema !== 1 || typeof value.sourceHash !== 'string' || !HASH.test(value.sourceHash) ||
+      !['building', 'failed', 'success'].includes(value.state) ||
+      (value.state === 'success' && (!value.artifact || !Number.isSafeInteger(value.artifact.size) || value.artifact.size < 5 ||
+        !Number.isFinite(value.artifact.mtimeMs) || !Number.isFinite(value.artifact.ctimeMs)))) throw new Error('Invalid compilation receipt.');
+  return value;
+}
+
+/** Recover the rollback target after reopening a failed revised manuscript. */
+export async function failedRevisionParent(root: string, input: string, sourceHash: string): Promise<string | null> {
+  try {
+    const receipt = await readCompilationReceipt(root, input);
+    if (receipt?.state !== 'failed' || receipt.sourceHash !== sourceHash) return null;
+    const target = await resolveTarget(root, input);
+    const dirs = await historyDirs(target, false);
+    if (!dirs || (await requireCurrent(target)).hash !== sourceHash) return null;
+    for (const name of await entryNames(dirs)) {
+      const version = await readMeta(dirs, target, name);
+      if (version.hash !== sourceHash) return null;
+      if (version.kind === 'checkpoint') continue;
+      if (version.kind !== 'revision' || !version.parentId || !version.baseHash) return null;
+      const parent = await readVersion(dirs, target, version.parentId);
+      return parent.hash === version.baseHash ? parent.id : null;
+    }
+  } catch { /* malformed or unavailable history must not guess a rollback target. */ }
+  return null;
+}
+
 async function withDocumentLock<T>(root: string, input: string, action: (target: Target, dirs: HistoryDirs) => Promise<T>): Promise<T> {
   const initial = await resolveTarget(root, input);
   const dirs = (await historyDirs(initial, true))!;
   let lock: Awaited<ReturnType<typeof fs.open>>;
   try { lock = await fs.open(dirs.lock, 'wx', 0o600); }
   catch (error) {
-    if (isCode(error, 'EEXIST')) throw new DocumentConflictError('This document has another save or recovery operation in progress. Retry after it finishes; see the history guide if a lock persists.');
+    if (isCode(error, 'EEXIST')) throw new DocumentConflictError('This document has another save, compile, or recovery operation in progress. Retry after it finishes; see the history guide if a lock persists.');
     throw error;
   }
   try {
@@ -301,6 +374,24 @@ function validateRevision(value: RevisionAttribution): RevisionAttribution {
     instruction: boundedText(value.instruction, 'Revision instruction', 8_000),
     selectedHunks: [...value.selectedHunks], totalHunks: value.totalHunks,
   };
+  if (value.lineSelection !== undefined) {
+    const selection = value.lineSelection;
+    if (!selection || !Array.isArray(selection.ranges) || selection.ranges.length < 1 || selection.ranges.length > 4_000 ||
+        !Number.isSafeInteger(selection.total) || selection.total < 1 || selection.total > 4_000_000 ||
+        !Number.isSafeInteger(selection.accepted) || selection.accepted < 1 || selection.accepted > selection.total) throw new Error('Revision line selection metadata is invalid.');
+    const last = { add: 0, remove: 0 };
+    let count = 0;
+    const ranges = selection.ranges.map((range) => {
+      if (!range || (range.kind !== 'add' && range.kind !== 'remove') ||
+          !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+          range.start <= last[range.kind] || range.end < range.start || range.end > MAX_VERSIONED_DOCUMENT_CHARS) throw new Error('Revision line ranges are invalid.');
+      last[range.kind] = range.end;
+      count += range.end - range.start + 1;
+      return { kind: range.kind, start: range.start, end: range.end };
+    });
+    if (count !== selection.accepted) throw new Error('Revision accepted line count does not match its ranges.');
+    result.lineSelection = { ranges, accepted: count, total: selection.total };
+  }
   if (value.modelId) result.modelId = boundedText(value.modelId, 'Model', 200);
   return result;
 }

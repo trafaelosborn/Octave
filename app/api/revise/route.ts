@@ -8,6 +8,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const MAX_REVISION_CHARS = 2_000_000;
+const MAX_REVISION_LINES = 100_000;
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -27,6 +28,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!document.editable) throw new Error('Extracted document previews are read-only and cannot be revised in place.');
     if (document.truncated) throw new Error('Document is too large for the revision workflow.');
 
+    if (document.content.split('\n').length > MAX_REVISION_LINES) throw new Error('Manuscript exceeds the 100,000-line review limit.');
     const baseHash = documentContentHash(document.content);
     if (body.expectedHash !== baseHash) throw new DocumentConflictError('The manuscript has changed since it was opened. Reload it before proposing revisions.');
     const providerId = body.provider ?? process.env.OCTAVE_DEFAULT_PROVIDER ?? 'ollama';
@@ -63,7 +65,7 @@ export async function POST(request: Request): Promise<Response> {
       after = extractRevision(response);
     }
 
-    if (after.length > MAX_REVISION_CHARS) throw new Error('Revision exceeds the editor limit.');
+    if (after.length > MAX_REVISION_CHARS || after.split('\n').length > MAX_REVISION_LINES) throw new Error('Revision exceeds the editor limit.');
     if (after === document.content) throw new Error('The provider returned no document changes.');
     return Response.json({
       workspaceId: workspace.id,

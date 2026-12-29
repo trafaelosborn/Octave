@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { readDocument, resolveExistingResearchPath, resolvePdfArtifactPath, documentContentHash, saveVersionedDocument, DocumentConflictError, type RevisionAttribution } from '@trafaelosborn/octave/core';
+import { readDocument, resolveExistingResearchPath, hasCurrentCompiledPdf, failedRevisionParent, documentContentHash, saveVersionedDocument, DocumentConflictError, type RevisionAttribution } from '@trafaelosborn/octave/core';
 import { getWorkspace, updateLastDocument } from '../../lib/workspaces';
 import { jsonError, readJsonBody } from '../../lib/http';
 
@@ -16,7 +16,7 @@ export async function GET(request: Request): Promise<Response> {
     const resolved = await resolveExistingResearchPath(document.path, workspace.rootPath);
     const stat = await fs.stat(resolved.absolute);
     const pdfAvailable = resolved.extension === '.tex'
-      ? await safePdfAvailable(document.path, workspace.rootPath)
+      ? await hasCurrentCompiledPdf(document.path, workspace.rootPath, documentContentHash(document.content))
       : false;
 
     let editable = document.editable && !document.truncated && !document.path.toLowerCase().startsWith('.octave/versions/');
@@ -28,13 +28,17 @@ export async function GET(request: Request): Promise<Response> {
         extractionWarnings.push('The file is not valid UTF-8 or changed while loading; reload before editing.');
       }
     } else if (editable) editable = false;
+    const contentHash = editable ? documentContentHash(document.content) : null;
+    const failedRevisionParentId = contentHash && resolved.extension === '.tex'
+      ? await failedRevisionParent(workspace.rootPath, document.path, contentHash) : null;
     await updateLastDocument(workspace.id, document.path);
     return Response.json({
       path: document.path,
       extension: resolved.extension,
       content: document.content,
       readOnly: !editable,
-      contentHash: editable ? documentContentHash(document.content) : null,
+      contentHash,
+      failedRevisionParentId,
       extractionWarnings,
       truncated: document.truncated,
       size: stat.size,
@@ -62,23 +66,5 @@ export async function PUT(request: Request): Promise<Response> {
     return Response.json(result);
   } catch (error) {
     return jsonError(error, error instanceof DocumentConflictError ? 409 : 400);
-  }
-}
-
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function safePdfAvailable(documentPath: string, workspaceRoot: string): Promise<boolean> {
-  try {
-    const pdf = await resolvePdfArtifactPath(documentPath, workspaceRoot);
-    return await fileExists(pdf.absolute);
-  } catch {
-    return false;
   }
 }

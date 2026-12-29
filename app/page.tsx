@@ -38,15 +38,29 @@ import type {
   WorkView,
   Workspace,
 } from './lib/client-types';
-import { buildDiffHunks, materializeRevision } from './lib/diff';
+import { allDecisionIds, buildDiffHunks, hunkDecisionIds, materializeLineRevision, selectedLineRanges } from './lib/diff';
 import { parseLatexOutline } from './lib/outline';
-import type { CompileEngine, RevisionAttribution, VersionedDocumentResult } from '@trafaelosborn/octave/core';
+import type { CompileDiagnostic, CompileEngine, CompileResult, RevisionAttribution, VersionedDocumentResult } from '@trafaelosborn/octave/core';
 
 const REVIEW_PROMPT = [
   'Review this document as a serious research memo.',
   'Give a verdict, identify the central contribution, trace the argument structure, and distinguish strengths from technical risks.',
   'Call out missing assumptions, unsupported claims, citation gaps, and the highest-leverage revisions.',
 ].join(' ');
+
+interface FailedRevision {
+  workspaceId: string;
+  path: string;
+  appliedHash: string;
+  previousVersionId: string;
+}
+interface CompileSession {
+  workspaceId: string;
+  path: string;
+  sourceHash: string;
+  ok: boolean;
+  diagnostics: CompileDiagnostic[];
+}
 
 interface ModelRecoveryState {
   message: string;
@@ -93,9 +107,11 @@ export default function OctavePage() {
   const [attachmentPaths, setAttachmentPaths] = useState<string[]>([]);
   const [compileEngine, setCompileEngine] = useState<CompileEngine>('pdflatex');
   const [compileLog, setCompileLog] = useState('');
+  const [compileSession, setCompileSession] = useState<CompileSession | null>(null);
+  const [failedRevision, setFailedRevision] = useState<FailedRevision | null>(null);
   const [pdfUrl, setPdfUrl] = useState('');
   const [revision, setRevision] = useState<RevisionPreview | null>(null);
-  const [includedHunks, setIncludedHunks] = useState<Set<string>>(new Set());
+  const [includedLines, setIncludedLines] = useState<Set<string>>(new Set());
   const [railView, setRailView] = useState<RailView>('files');
   const [workView, setWorkView] = useState<WorkView>('editor');
   const [railOpen, setRailOpen] = useState(false);
@@ -222,6 +238,8 @@ export default function OctavePage() {
       setError('');
       setPdfUrl('');
       setCompileLog('');
+      setCompileSession(null);
+      setFailedRevision(null);
       setRevision(null);
       setAttachmentPaths([]);
       setActiveReview(null);
@@ -394,10 +412,10 @@ export default function OctavePage() {
   }
 
   async function refreshFiles(preferredPath = selectedPath): Promise<void> {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId || workspaceRef.current !== activeWorkspaceId) return;
     const generation = documentGeneration.current;
     const data = await apiJson<{ files: OctaveFile[] }>(`/api/files?workspaceId=${encodeURIComponent(activeWorkspaceId)}`);
-    if (generation === documentGeneration.current) setFiles(data.files);
+    if (generation === documentGeneration.current && workspaceRef.current === activeWorkspaceId) setFiles(data.files);
   }
 
   async function loadDocument(documentPath: string, workspaceId = activeWorkspaceId, focusLine?: number, alreadyLocked = false): Promise<void> {
@@ -411,7 +429,7 @@ export default function OctavePage() {
     try {
       const data = await apiJson<{
         path: string; extension: string; content: string; contentHash: string | null;
-        pdfAvailable: boolean; readOnly: boolean; extractionWarnings: string[];
+        pdfAvailable: boolean; readOnly: boolean; extractionWarnings: string[]; failedRevisionParentId?: string | null;
       }>(`/api/document?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}`);
       if (generation !== documentGeneration.current) return;
       setSelectedPath(data.path);
@@ -421,10 +439,22 @@ export default function OctavePage() {
       setContent(data.content);
       setSavedContent(data.content);
       setDocumentHash(data.contentHash);
-      setPdfUrl(data.pdfAvailable ? pdfEndpoint(workspaceId, data.path) : '');
+      setPdfUrl(data.pdfAvailable ? pdfEndpoint(workspaceId, data.path, data.contentHash ?? undefined) : '');
       setRevision(null);
-      setIncludedHunks(new Set());
-      setError('');
+      setIncludedLines(new Set());
+      if (data.failedRevisionParentId && data.contentHash) {
+        const scope = { workspaceId, path: data.path };
+        const sourceHash = data.contentHash;
+        setFailedRevision({ ...scope, appliedHash: sourceHash, previousVersionId: data.failedRevisionParentId });
+        if (compileSession?.workspaceId !== workspaceId || compileSession.path !== data.path || compileSession.sourceHash !== sourceHash) {
+          setCompileSession({ ...scope, sourceHash, ok: false, diagnostics: [] });
+          setCompileLog('The last compilation of this revision failed. Compile again to obtain fresh diagnostics or restore the recorded parent.');
+        }
+        setError('The last compilation of this revision failed. Open Log to restore the previous manuscript.');
+      } else {
+        setFailedRevision((current) => current?.workspaceId === workspaceId && current.path === data.path ? null : current);
+        setError('');
+      }
       if (focusLine) {
         setWorkView('editor');
         window.setTimeout(() => { if (generation === documentGeneration.current) focusEditorLine(focusLine, data.content); }, 50);
@@ -446,20 +476,25 @@ export default function OctavePage() {
     setError(data.historyWarning ?? '');
   }
 
-  async function saveDocument(nextContent = content, attribution?: RevisionAttribution): Promise<string> {
+  /** Caller owns documentOperation while saving; auto-compile keeps it through the build. */
+  async function persistDocument(nextContent: string, expectedHash: string, attribution?: RevisionAttribution): Promise<VersionedDocumentResult> {
+    const data = await apiJson<VersionedDocumentResult>('/api/document', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath, content: nextContent, expectedHash,
+        ...(attribution ? { change: { kind: 'revision', revision: attribution } } : {}) }),
+    });
+    acceptSavedVersion(data);
+    await refreshFiles(selectedPath).catch(() => setError(data.historyWarning ?? 'Saved locally, but the file list could not refresh.'));
+    return data;
+  }
+
+  async function saveDocument(nextContent = content): Promise<string> {
     if (!activeWorkspaceId || !selectedPath || documentReadOnly || !documentHash) throw new Error('Open an editable manuscript before saving.');
     beginDocumentOperation();
     setSaving(true);
     try {
-      const data = await apiJson<VersionedDocumentResult>('/api/document', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath, content: nextContent, expectedHash: documentHash,
-          ...(attribution ? { change: { kind: 'revision', revision: attribution } } : {}) }),
-      });
-      acceptSavedVersion(data);
-      await refreshFiles(selectedPath).catch(() => setError(data.historyWarning ?? 'Saved locally, but the file list could not refresh.'));
-      return data.contentHash;
+      return (await persistDocument(nextContent, documentHash)).contentHash;
     } finally {
       documentOperation.current = false;
       setSaving(false);
@@ -486,23 +521,41 @@ export default function OctavePage() {
   async function restoreVersion(versionId: string): Promise<void> {
     if (dirty || !documentHash || documentReadOnly) throw new Error('Save or reload the manuscript before restoring history.');
     if (!window.confirm('Restore this version? The current saved manuscript will remain in history.')) return;
+    await restoreAndCompile(versionId, documentHash);
+  }
+
+  async function restoreAndCompile(versionId: string, expectedHash: string): Promise<void> {
     beginDocumentOperation();
     setSaving(true);
     try {
       const data = await apiJson<VersionedDocumentResult>('/api/history', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'restore', workspaceId: activeWorkspaceId, path: selectedPath, expectedHash: documentHash, versionId }),
+        body: JSON.stringify({ action: 'restore', workspaceId: activeWorkspaceId, path: selectedPath, expectedHash, versionId }),
       });
       acceptSavedVersion(data);
       setRevision(null);
-      setIncludedHunks(new Set());
+      setIncludedLines(new Set());
+      setFailedRevision(null);
       setPdfUrl('');
-      setCompileLog('Version restored. Recompile to refresh the PDF artifact.');
+      setCompileLog('Version restored.');
+      setCompileSession(null);
       await refreshFiles(selectedPath).catch(() => setError(data.historyWarning ?? 'Restored locally, but the file list could not refresh.'));
+      if (documentExtension === '.tex') {
+        setSaving(false);
+        await compileSavedVersion(data.contentHash, undefined, data.historyWarning);
+      }
     } finally {
       documentOperation.current = false;
       setSaving(false);
     }
+  }
+
+  async function rollbackFailedRevision(): Promise<void> {
+    if (!failedRevision || failedRevision.workspaceId !== activeWorkspaceId || failedRevision.path !== selectedPath ||
+        failedRevision.appliedHash !== documentHash || dirty) throw new Error('Open the failed manuscript at its exact saved revision before restoring.');
+    // This restores the recorded parent, never an unverified client-supplied copy.
+    if (!window.confirm('Restore the exact manuscript from before this revision and compile again? The failed revision stays in history.')) return;
+    await restoreAndCompile(failedRevision.previousVersionId, failedRevision.appliedHash);
   }
 
   async function createDocument(): Promise<void> {
@@ -528,25 +581,53 @@ export default function OctavePage() {
     }
   }
 
-  async function compileActiveDocument(): Promise<void> {
-    if (!selectedPath.endsWith('.tex') || !activeWorkspaceId) return;
+  /** Runs only on an acknowledged saved source hash. The caller holds the editor lock. */
+  async function compileSavedVersion(sourceHash: string, recovery?: FailedRevision, historyWarning?: string): Promise<void> {
     setCompiling(true);
-    setCompileLog('Compiling...');
+    setCompileLog('Compiling saved manuscript…');
+    setPdfUrl('');
+    setCompileSession(null);
+    const scope = { workspaceId: activeWorkspaceId, path: selectedPath, sourceHash };
     try {
-      if (dirty) await saveDocument();
       const response = await fetch('/api/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath, engine: compileEngine }),
+        body: JSON.stringify({ workspaceId: scope.workspaceId, path: scope.path, engine: compileEngine, expectedHash: sourceHash }),
       });
-      const data = await response.json() as { ok?: boolean; log?: string; pdfAvailable?: boolean; error?: string };
+      const data = await response.json() as Partial<CompileResult> & { error?: string };
+      const ok = response.ok && data.ok === true && data.sourceHash === sourceHash && data.pdfAvailable === true;
       setCompileLog(data.log || data.error || '(no compiler output)');
-      setPdfUrl(data.pdfAvailable ? pdfEndpoint(activeWorkspaceId, selectedPath) : '');
-      if (!response.ok) setError('Compilation did not complete successfully. The full compiler log is available.');
-      else setError('');
-      if (window.innerWidth < 1180) setWorkView('log');
+      setCompileSession({ ...scope, ok, diagnostics: data.diagnostics ?? (ok ? [] : [{ severity: 'error', message: data.error ?? 'Compilation failed.' }]) });
+      setPdfUrl(ok ? pdfEndpoint(scope.workspaceId, scope.path, sourceHash) : '');
+      setFailedRevision(ok ? null : recovery ?? null);
+      setError([historyWarning, ok ? '' : 'Compilation did not complete successfully. Review the diagnostic log. Your saved manuscript and history are intact.'].filter(Boolean).join(' '));
+      if (!ok || window.innerWidth < 1180) setWorkView('log');
+    } catch (problem) {
+      const message = problem instanceof Error ? problem.message : String(problem);
+      setCompileLog(message);
+      setCompileSession({ ...scope, ok: false, diagnostics: [{ severity: 'error', message }] });
+      setFailedRevision(recovery ?? null);
+      setError([historyWarning, 'Compilation could not be completed. The saved manuscript and its history are intact.'].filter(Boolean).join(' '));
+      setWorkView('log');
     } finally {
       setCompiling(false);
+    }
+  }
+
+  async function compileActiveDocument(): Promise<void> {
+    if (documentExtension !== '.tex' || !activeWorkspaceId || !documentHash || documentReadOnly) throw new Error('Open an editable TeX manuscript before compiling.');
+    beginDocumentOperation();
+    setSaving(dirty);
+    try {
+      const data = dirty ? await persistDocument(content, documentHash) : null;
+      const sourceHash = data?.contentHash ?? documentHash;
+      const recovery = failedRevision?.workspaceId === activeWorkspaceId && failedRevision.path === selectedPath &&
+        failedRevision.appliedHash === sourceHash ? failedRevision : undefined;
+      setSaving(false);
+      await compileSavedVersion(sourceHash, recovery, data?.historyWarning);
+    } finally {
+      documentOperation.current = false;
+      setSaving(false);
     }
   }
 
@@ -560,6 +641,7 @@ export default function OctavePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath }),
       });
+      setCompileSession(null);
       setCompileLog(`Run ${data.ok ? 'completed' : 'failed'} in ${(data.durationMs / 1_000).toFixed(1)}s\n\n${data.log || '(no output)'}`);
       setWorkView('log');
     } finally {
@@ -1021,7 +1103,7 @@ export default function OctavePage() {
       if (generation !== documentGeneration.current) return;
       const hunks = buildDiffHunks(proposal.before, proposal.after);
       setRevision(proposal);
-      setIncludedHunks(new Set(hunks.map((hunk) => hunk.id)));
+      setIncludedLines(new Set(allDecisionIds(hunks)));
       setChatInput('');
       setWorkView('review');
     } finally {
@@ -1030,32 +1112,68 @@ export default function OctavePage() {
   }
 
   async function applyRevision(): Promise<void> {
-    if (!revision || !includedHunks.size) return;
-    if (dirty || revision.workspaceId !== activeWorkspaceId || revision.path !== selectedPath || revision.baseHash !== documentHash) {
+    if (!revision || !includedLines.size) return;
+    if (dirty || revision.workspaceId !== activeWorkspaceId || revision.path !== selectedPath || revision.baseHash !== documentHash || documentReadOnly) {
       throw new Error('This proposal is based on a different manuscript version. Save or reload your changes and request a fresh proposal.');
     }
-    const finalContent = materializeRevision(revision.before, revision.after, revisionHunks, includedHunks);
-    await saveDocument(finalContent, {
-      providerId: revision.providerId,
-      ...(revision.modelId ? { modelId: revision.modelId } : {}),
-      instruction: revision.instruction,
-      selectedHunks: [...includedHunks],
-      totalHunks: revisionHunks.length,
+    const finalContent = materializeLineRevision(revision.before, revision.after, revisionHunks, includedLines);
+    if (finalContent === revision.before) throw new Error('The selected changes do not alter the manuscript.');
+    const all = allDecisionIds(revisionHunks);
+    const ranges = selectedLineRanges(revisionHunks, includedLines);
+    beginDocumentOperation();
+    setSaving(true);
+    try {
+      const data = await persistDocument(finalContent, revision.baseHash, {
+        providerId: revision.providerId,
+        ...(revision.modelId ? { modelId: revision.modelId } : {}),
+        instruction: revision.instruction,
+        selectedHunks: revisionHunks.filter((hunk) => hunkDecisionIds(hunk).some((id) => includedLines.has(id))).map((hunk) => hunk.id),
+        totalHunks: revisionHunks.length,
+        lineSelection: { ranges, accepted: all.filter((id) => includedLines.has(id)).length, total: all.length },
+      });
+      setRevision(null);
+      setIncludedLines(new Set());
+      setFailedRevision(null);
+      setPdfUrl('');
+      setWorkView('editor');
+      setCompileLog('Revision applied and recorded in history.');
+      setCompileSession(null);
+      if (documentExtension === '.tex') {
+        const recovery = data.version?.kind === 'revision' && data.version.parentId
+          ? { workspaceId: activeWorkspaceId, path: selectedPath, appliedHash: data.contentHash, previousVersionId: data.version.parentId }
+          : undefined;
+        setSaving(false);
+        await compileSavedVersion(data.contentHash, recovery, data.historyWarning);
+      }
+    } finally {
+      documentOperation.current = false;
+      setSaving(false);
+    }
+  }
+
+  function toggleLine(id: string): void {
+    setIncludedLines((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
     });
-    setRevision(null);
-    setIncludedHunks(new Set());
-    setPdfUrl('');
-    setCompileLog('Revision applied. Recompile the document to refresh the PDF artifact.');
-    setWorkView('editor');
   }
 
   function toggleHunk(hunkId: string): void {
-    setIncludedHunks((current) => {
+    const hunk = revisionHunks.find((item) => item.id === hunkId);
+    if (!hunk) return;
+    const ids = hunkDecisionIds(hunk);
+    setIncludedLines((current) => {
       const next = new Set(current);
-      if (next.has(hunkId)) next.delete(hunkId);
-      else next.add(hunkId);
+      const include = ids.some((id) => !next.has(id));
+      for (const id of ids) if (include) next.add(id); else next.delete(id);
       return next;
     });
+  }
+
+  async function navigateDiagnostic(diagnostic: CompileDiagnostic): Promise<void> {
+    if (!compileSession || compileSession.workspaceId !== activeWorkspaceId || !diagnostic.path || !diagnostic.line) return;
+    await loadDocument(diagnostic.path, activeWorkspaceId, diagnostic.line);
   }
 
   function setProvider(nextProviderId: string): void {
@@ -1228,12 +1346,12 @@ export default function OctavePage() {
             <button className="button button-quiet review-button" disabled={!selectedPath || chatLoading} onClick={() => sendChat(REVIEW_PROMPT, true).catch(showError)}><Icon name="spark" size={15}/>Review paper</button>
             <button className="button button-quiet" disabled={!selectedPath || checkingClaims} onClick={guard(checkDraftClaims)}><Icon name="quote" size={15}/>{checkingClaims ? 'Checking...' : 'Check claims'}</button>
             <button className="button button-quiet submission-button" disabled={!activeWorkspaceId || submissionBusy !== null} onClick={() => openSubmissionDesk().catch(showError)}><Icon name="file" size={15}/>Submit</button>
-            {selectedPath && <button className="button button-quiet" disabled={saving || documentLoading} onClick={guard(() => loadDocument(selectedPath))}>Reload</button>}
-            <button className="button button-primary" disabled={!selectedPath || !dirty || saving || documentLoading || documentReadOnly} onClick={guard(() => saveDocument())}>{documentReadOnly ? 'Read only' : saving ? 'Saving...' : 'Save'}</button>
+            {selectedPath && <button className="button button-quiet" disabled={saving || documentLoading || compiling} onClick={guard(() => loadDocument(selectedPath))}>Reload</button>}
+            <button className="button button-primary" disabled={!selectedPath || !dirty || saving || documentLoading || compiling || documentReadOnly} onClick={guard(() => saveDocument())}>{documentReadOnly ? 'Read only' : saving ? 'Saving...' : 'Save'}</button>
           </div>
         </header>
 
-        {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+        {error && <div className="error-banner"><span>{error}</span>{failedRevision?.workspaceId === activeWorkspaceId && failedRevision.path === selectedPath && failedRevision.appliedHash === documentHash && <button className="text-button" onClick={() => setWorkView('log')}>View recovery</button>}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
 
         {!activeWorkspaceId ? (
           <WelcomePanel
@@ -1289,7 +1407,7 @@ export default function OctavePage() {
                           }
                         }}
                         spellCheck={false}
-                        readOnly={documentReadOnly || saving || documentLoading}
+                        readOnly={documentReadOnly || saving || documentLoading || compiling}
                         aria-label="Research document editor"
                       />
                       <footer className="editor-status"><span>{documentExtension || 'document'}{documentReadOnly ? ' · extracted preview' : ''}</span><span>{lineCount} lines · {wordCount.toLocaleString()} words</span></footer>
@@ -1308,7 +1426,7 @@ export default function OctavePage() {
                     input={chatInput}
                     loading={chatLoading}
                     revising={revising}
-                    canRevise={!documentReadOnly && !saving && !documentLoading}
+                    canRevise={!documentReadOnly && !saving && !documentLoading && !compiling}
                     selectedPath={selectedPath}
                     scope={chatScope}
                     documentPath={chatDocumentPath || selectedPath}
@@ -1334,14 +1452,16 @@ export default function OctavePage() {
                 {workView === 'review' && (
                   <RevisionPanel
                     revision={revision}
-                    includedHunks={includedHunks}
-                    busy={saving || documentLoading}
+                    hunks={revisionHunks}
+                    includedLines={includedLines}
+                    busy={saving || documentLoading || compiling}
+                    onToggleLine={toggleLine}
                     applyBlocked={dirty || revision?.baseHash !== documentHash}
                     onToggleHunk={toggleHunk}
-                    onIncludeAll={() => setIncludedHunks(new Set(revisionHunks.map((hunk) => hunk.id)))}
-                    onExcludeAll={() => setIncludedHunks(new Set())}
+                    onIncludeAll={() => setIncludedLines(new Set(allDecisionIds(revisionHunks)))}
+                    onExcludeAll={() => setIncludedLines(new Set())}
                     onApply={() => applyRevision().catch(showError)}
-                    onDiscard={() => { setRevision(null); setIncludedHunks(new Set()); }}
+                    onDiscard={() => { setRevision(null); setIncludedLines(new Set()); }}
                   />
                 )}
 
@@ -1350,7 +1470,7 @@ export default function OctavePage() {
                     key={activeWorkspaceId + ':' + selectedPath}
                     workspaceId={activeWorkspaceId} path={selectedPath}
                     currentHash={documentReadOnly ? null : documentHash} savedContent={savedContent}
-                    dirty={dirty} busy={saving || documentLoading} refresh={historyRefresh}
+                    dirty={dirty} busy={saving || documentLoading || compiling} refresh={historyRefresh}
                     onCheckpoint={checkpoint} onRestore={restoreVersion}
                     onReload={() => loadDocument(selectedPath)}
                   />
@@ -1381,13 +1501,38 @@ export default function OctavePage() {
                 {workView === 'log' && (
                   <div className="log-pane">
                     <header className="pane-header"><div><p className="eyebrow">Process output</p><h2>Compile and run log</h2></div></header>
+                    {compileSession && compileSession.workspaceId === activeWorkspaceId && (
+                      <section className="compile-diagnostics" aria-label="Compiler diagnostics">
+                        <div className="compile-status">
+                          <div><strong>{compileSession.ok ? 'Compilation succeeded' : 'Compilation failed'}</strong><small>{compileSession.path} · saved source {compileSession.sourceHash.slice(0, 12)}</small></div>
+                          <button className="text-button" disabled={saving || documentLoading || compiling} onClick={guard(() => loadDocument(compileSession.path))}>Open manuscript</button>
+                        </div>
+                        {compileSession.path === selectedPath && (dirty || compileSession.sourceHash !== documentHash) && <p className="history-notice">These diagnostics are from a previous saved version. Line numbers may have moved.</p>}
+                        {failedRevision && failedRevision.workspaceId === activeWorkspaceId && (
+                          <div className="compile-recovery">
+                            <div><strong>Revision recovery</strong><p>The source before the revision is preserved in history. Restoring it keeps the failed revision as well.</p></div>
+                            {failedRevision.path !== selectedPath
+                              ? <button className="button button-quiet" disabled={compiling || saving || documentLoading} onClick={guard(() => loadDocument(failedRevision.path))}>Open failed manuscript</button>
+                              : <button className="button button-primary" disabled={dirty || documentHash !== failedRevision.appliedHash || saving || documentLoading || compiling} onClick={guard(rollbackFailedRevision)}>Restore previous version &amp; compile</button>}
+                          </div>
+                        )}
+                        {compileSession.diagnostics.length > 0 && <ul className="diagnostic-list">
+                          {compileSession.diagnostics.map((item, index) => <li key={index} className={`diagnostic-${item.severity}`}>
+                            <span className="diagnostic-severity">{item.severity}</span>
+                            <div><p>{item.message}</p>
+                              {item.path && item.line && <button className="text-button" disabled={compiling || saving || documentLoading} onClick={guard(() => navigateDiagnostic(item))}>{item.path}:{item.line}{item.column ? ':' + item.column : ''} →</button>}
+                            </div>
+                          </li>)}
+                        </ul>}
+                      </section>
+                    )}
                     <pre>{compileLog || 'Compile a TeX document or run a source file to see process output.'}</pre>
                   </div>
                 )}
 
                 {workView === 'pdf' && (
                   <div className="mobile-pdf-view">
-                    <PdfPane pdfUrl={pdfUrl} selectedPath={selectedPath} compiling={compiling} engine={compileEngine} onEngineChange={setCompileEngine} onCompile={guard(compileActiveDocument)} />
+                    <PdfPane pdfUrl={pdfUrl} selectedPath={selectedPath} compiling={compiling} disabled={saving || documentLoading || documentReadOnly} engine={compileEngine} onEngineChange={setCompileEngine} onCompile={guard(compileActiveDocument)} />
                   </div>
                 )}
               </section>
@@ -1396,6 +1541,7 @@ export default function OctavePage() {
                 pdfUrl={pdfUrl}
                 selectedPath={selectedPath}
                 compiling={compiling}
+                disabled={saving || documentLoading || documentReadOnly}
                 engine={compileEngine}
                 onEngineChange={setCompileEngine}
                 onCompile={guard(compileActiveDocument)}
@@ -1468,8 +1614,8 @@ function DocumentEmpty({ onCreate }: { onCreate: () => void }) {
   );
 }
 
-function pdfEndpoint(workspaceId: string, documentPath: string): string {
-  return `/api/pdf?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}&t=${Date.now()}`;
+function pdfEndpoint(workspaceId: string, documentPath: string, sourceHash?: string): string {
+  return `/api/pdf?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}&t=${Date.now()}${sourceHash ? `&sourceHash=${encodeURIComponent(sourceHash)}` : ''}`;
 }
 
 function toOptimisticAttachment(file: OctaveFile): ChatAttachment {

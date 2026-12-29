@@ -31,12 +31,14 @@ This roadmap tracks research-workstation capabilities that should move from Dori
 
    - Manuscript version history is implemented separately from conversation history: named checkpoints, automatic pre-save and save snapshots, revision attribution, and non-destructive rollback with optimistic conflict checks.
 
-5. **Line-level revision decisions**
-   - Accept or reject individual changed lines within a proposed hunk while keeping the resulting document valid.
+5. **Line-level revision decisions** — implemented
+   - Accept or reject individual insertion/deletion rows, whole hunks, or the complete proposal; preview the combined source and record the selected old/new line ranges in history.
+   - Preserve exact line endings and EOF semantics for full acceptance/rejection; partial selections preserve retained rows and show the result without claiming arbitrary combinations are syntactically valid.
 
-6. **Automatic recompilation after revisions**
-   - Recompile applicable TeX documents after accepted or rejected revision changes.
-   - Treat compilation failure as reviewable process state, not a fatal UI error.
+6. **Automatic recompilation after revisions** — implemented
+   - Automatically compile the exact saved TeX revision with the selected engine and protect the source with the same lock as saves/restores.
+   - Attach successful PDF receipts to the source hash, show structured diagnostics with safe source-line navigation, and expose a non-destructive restore-and-recompile action after a failed AI revision.
+   - Compiler failures remain reviewable process state; recovery remains available when reopening the failed revision.
 
 7. **Citation retrieval and source status** — implemented
    - Cited BibTeX entries have durable statuses, identifiers, provenance, attempts, and stable workspace-local directories.

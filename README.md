@@ -99,7 +99,7 @@ Browser and CLI users can copy `.env.example` to `.env.local` to set persistent 
 
 Open a text manuscript and select **History**. Octave automatically preserves the original saved source and each distinct successful editor save, including accepted AI revisions. Use a named checkpoint before a major rewrite or submission, select any previous version to inspect its exact source or compare it against the saved manuscript, and restore it without erasing subsequent history.
 
-Every editor write requires the SHA-256 hash of the source originally opened. If another Octave window or an outside editor changes that source, saving, checkpointing, or restoring fails rather than overwriting it. Reload the manuscript and reconcile edits manually. AI proposals are tied to their original workspace, path, and source hash; accepted revisions record the provider, requested model (when known), instruction and selected hunks. Saving a new document cannot replace an existing file.
+Every editor write requires the SHA-256 hash of the source originally opened. If another Octave window or an outside editor changes that source, saving, checkpointing, or restoring fails rather than overwriting it. Reload the manuscript and reconcile edits manually. AI proposals are tied to their original workspace, path, and source hash; accepted revisions record the provider, requested model (when known), instruction and selected line coordinates (older entries record selected hunks). Saving a new document cannot replace an existing file.
 
 History is local to the workspace in `.octave/versions/`, with content-addressed UTF-8 source blobs and append-only per-document events. It has no automatic retention purge. Back up this directory alongside your manuscript and keep it out of public repositories unless you intend to publish its contents. History includes saved source, not unsaved keystrokes, and is not a cross-file project snapshot or a substitute for off-device backups. See [the recovery guide](docs/MANUSCRIPT_HISTORY.md).
 
@@ -109,10 +109,12 @@ The revision path is deliberately separate from ordinary chat:
 
 1. Describe the change in Chat and choose **Propose edit**.
 2. Octave asks the selected model for a complete revised document.
-3. The Review view presents independent diff hunks.
-4. Include or exclude hunks, then apply the selected set.
+3. The Review view presents diff hunks with independent insertion and deletion decisions. Check a green + row to insert the proposed line; check a red − row to remove the old line. Hunk and bulk controls operate on all their individual decisions. **Preview result** shows the combined source before writing.
+4. Apply the selected changes. Octave saves them as one versioned revision with exact accepted line coordinates. Nothing is written until this step.
+5. TeX manuscripts automatically compile with the selected engine. The Log view surfaces author-file diagnostics as clickable source-line links; unknown/system-file locations remain in the log without guessing their locations.
+6. When a revised manuscript fails compilation, choose **Restore previous version & compile** from Log. Octave restores the recorded pre-revision source using the current content hash, adds a new history entry, and recompiles. The failed revision stays in History. The recovery target is also available when reopening the failed manuscript.
 
-The source file is not modified until step four.
+The saved manuscript stays intact if the compiler is missing or returns an error. Octave records a local compilation receipt and exposes a current PDF preview only after a successful build of the corresponding source. Old or partially written PDFs are not advertised as successful output; they can still exist on disk. Imported PDFs with no Octave receipt are accepted only when newer than the corresponding source. Octave does not track every external TeX dependency or provide a TeX sandbox; recompile after changing figures, bibliographies or included files and run only trusted source.
 
 ## Submission Desk
 
