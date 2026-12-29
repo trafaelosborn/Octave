@@ -29,6 +29,8 @@ This roadmap tracks research-workstation capabilities that should move from Dori
    - Reviews preserve links to their exact source chat turn, document scope, and available provider/model attribution.
    - The Reviews rail reopens memos in a dedicated reader and supports explicit deletion.
 
+   - Manuscript version history is implemented separately from conversation history: named checkpoints, automatic pre-save and save snapshots, revision attribution, and non-destructive rollback with optimistic conflict checks.
+
 5. **Line-level revision decisions**
    - Accept or reject individual changed lines within a proposed hunk while keeping the resulting document valid.
 

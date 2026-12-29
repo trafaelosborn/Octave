@@ -95,6 +95,14 @@ The Electron app opens provider setup on first run. It can save OpenAI, xAI, and
 
 Browser and CLI users can copy `.env.example` to `.env.local` to set persistent local defaults. Existing environment variables remain valid in Electron when a provider has no saved desktop key. The selected provider determines where document context is processed.
 
+## Manuscript version history
+
+Open a text manuscript and select **History**. Octave automatically preserves the original saved source and each distinct successful editor save, including accepted AI revisions. Use a named checkpoint before a major rewrite or submission, select any previous version to inspect its exact source or compare it against the saved manuscript, and restore it without erasing subsequent history.
+
+Every editor write requires the SHA-256 hash of the source originally opened. If another Octave window or an outside editor changes that source, saving, checkpointing, or restoring fails rather than overwriting it. Reload the manuscript and reconcile edits manually. AI proposals are tied to their original workspace, path, and source hash; accepted revisions record the provider, requested model (when known), instruction and selected hunks. Saving a new document cannot replace an existing file.
+
+History is local to the workspace in `.octave/versions/`, with content-addressed UTF-8 source blobs and append-only per-document events. It has no automatic retention purge. Back up this directory alongside your manuscript and keep it out of public repositories unless you intend to publish its contents. History includes saved source, not unsaved keystrokes, and is not a cross-file project snapshot or a substitute for off-device backups. See [the recovery guide](docs/MANUSCRIPT_HISTORY.md).
+
 ## Reviewable revisions
 
 The revision path is deliberately separate from ordinary chat:

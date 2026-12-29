@@ -256,6 +256,10 @@ export interface ClaimCheckMeta {
 }
 
 export interface RevisionPreview {
+  workspaceId: string;
+  baseHash: string;
+  providerId: string;
+  modelId?: string;
   path: string;
   instruction: string;
   before: string;
@@ -362,7 +366,7 @@ export interface OutlineItem {
   line: number;
 }
 
-export type WorkView = 'editor' | 'chat' | 'review' | 'memo' | 'submission' | 'log' | 'pdf';
+export type WorkView = 'editor' | 'chat' | 'review' | 'history' | 'memo' | 'submission' | 'log' | 'pdf';
 export type RailView = 'files' | 'sources' | 'search' | 'chats' | 'reviews' | 'outline' | 'citations' | 'context';
 
 export type DesktopProviderId = ProviderStatus['id'];

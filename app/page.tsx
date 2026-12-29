@@ -5,6 +5,7 @@ import { ChatPanel } from './components/ChatPanel';
 import { Icon } from './components/Icon';
 import { PdfPane } from './components/PdfPane';
 import { ProviderSettingsDialog } from './components/ProviderSettingsDialog';
+import { HistoryPanel } from './components/HistoryPanel';
 import { RevisionPanel } from './components/RevisionPanel';
 import { ReviewMemoPanel } from './components/ReviewMemoPanel';
 import { SubmissionPanel } from './components/SubmissionPanel';
@@ -39,7 +40,7 @@ import type {
 } from './lib/client-types';
 import { buildDiffHunks, materializeRevision } from './lib/diff';
 import { parseLatexOutline } from './lib/outline';
-import type { CompileEngine } from '@trafaelosborn/octave/core';
+import type { CompileEngine, RevisionAttribution, VersionedDocumentResult } from '@trafaelosborn/octave/core';
 
 const REVIEW_PROMPT = [
   'Review this document as a serious research memo.',
@@ -66,6 +67,9 @@ export default function OctavePage() {
   const [selectedPath, setSelectedPath] = useState('');
   const [content, setContent] = useState('');
   const [savedContent, setSavedContent] = useState('');
+  const [documentHash, setDocumentHash] = useState<string | null>(null);
+  const [documentLoading, setDocumentLoading] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const [documentExtension, setDocumentExtension] = useState('');
   const [documentReadOnly, setDocumentReadOnly] = useState(false);
   const [extractionWarnings, setExtractionWarnings] = useState<string[]>([]);
@@ -126,12 +130,17 @@ export default function OctavePage() {
   const [submissionBusy, setSubmissionBusy] = useState<'loading' | 'saving' | 'preflight' | 'package' | null>(null);
   const [modelRecovery, setModelRecovery] = useState<ModelRecoveryState | null>(null);
 
+  const documentOperation = useRef(false);
+  const documentGeneration = useRef(0);
+  const workspaceRef = useRef('');
+  const dirtyRef = useRef(false);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const lineGutterRef = useRef<HTMLDivElement>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
 
   const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId);
   const dirty = content !== savedContent;
+  dirtyRef.current = dirty;
   const outline = useMemo(() => parseLatexOutline(content), [content]);
   const lineCount = useMemo(() => Math.max(1, content.split(/\r?\n/).length), [content]);
   const wordCount = useMemo(() => content.trim() ? content.trim().split(/\s+/).length : 0, [content]);
@@ -150,6 +159,22 @@ export default function OctavePage() {
     // Initial bootstrap intentionally runs once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  function beginDocumentOperation(): void {
+    if (documentOperation.current) throw new Error('Wait for the current document operation to finish.');
+    documentOperation.current = true;
+  }
+
+  function allowDiscard(): boolean {
+    return !dirtyRef.current || window.confirm('Discard unsaved manuscript edits? Save them first if you want to keep them.');
+  }
 
   async function bootstrap(): Promise<void> {
     const [workspaceData, providerData, desktopSettings] = await Promise.all([
@@ -184,58 +209,68 @@ export default function OctavePage() {
     else setWorkspaceFormOpen(true);
   }
 
-  async function loadWorkspace(workspaceId: string, knownWorkspaces = workspaces): Promise<void> {
-    if (!workspaceId) return;
-    setActiveWorkspaceId(workspaceId);
-    window.localStorage.setItem('octave:workspace', workspaceId);
-    setError('');
-    setPdfUrl('');
-    setCompileLog('');
-    setRevision(null);
-    setAttachmentPaths([]);
-    setActiveReview(null);
-    setSubmissionManifest(null);
-    setSubmissionPreflight(null);
-    setSubmissionPackages([]);
-    setSources(null);
-    setEvidenceMaps([]);
-    setClaimChecks([]);
+  async function loadWorkspace(workspaceId: string, knownWorkspaces = workspaces, discardConfirmed = false): Promise<void> {
+    if (!workspaceId || (!discardConfirmed && !allowDiscard())) return;
+    beginDocumentOperation();
+    setDocumentLoading(true);
+    clearDocument();
+    setFiles([]);
+    try {
+      workspaceRef.current = workspaceId;
+      setActiveWorkspaceId(workspaceId);
+      window.localStorage.setItem('octave:workspace', workspaceId);
+      setError('');
+      setPdfUrl('');
+      setCompileLog('');
+      setRevision(null);
+      setAttachmentPaths([]);
+      setActiveReview(null);
+      setSubmissionManifest(null);
+      setSubmissionPreflight(null);
+      setSubmissionPackages([]);
+      setSources(null);
+      setEvidenceMaps([]);
+      setClaimChecks([]);
 
-    const [fileData, contextData, chatData, reviewData, citationData, sourceData, evidenceMapData, claimCheckData] = await Promise.all([
-      apiJson<{ files: OctaveFile[]; workspace: Workspace }>(`/api/files?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<{ pinnedPaths: string[] }>(`/api/context?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<{ chats: ChatSessionMeta[] }>(`/api/chats?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<{ reviews: ReviewMemoMeta[] }>(`/api/reviews?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<CitationScan>(`/api/citations?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<SourceInventory>(`/api/sources?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<{ maps: EvidenceMapMeta[] }>(`/api/evidence-maps?workspaceId=${encodeURIComponent(workspaceId)}`),
-      apiJson<{ reports: ClaimCheckMeta[] }>(`/api/claim-checks?workspaceId=${encodeURIComponent(workspaceId)}`),
-    ]);
-    setFiles(fileData.files);
-    setPinnedPaths(contextData.pinnedPaths);
-    setChats(chatData.chats);
-    setReviews(reviewData.reviews);
-    setCitations(citationData);
-    setSources(sourceData);
-    setEvidenceMaps(evidenceMapData.maps);
-    setClaimChecks(claimCheckData.reports);
+      const [fileData, contextData, chatData, reviewData, citationData, sourceData, evidenceMapData, claimCheckData] = await Promise.all([
+        apiJson<{ files: OctaveFile[]; workspace: Workspace }>(`/api/files?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<{ pinnedPaths: string[] }>(`/api/context?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<{ chats: ChatSessionMeta[] }>(`/api/chats?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<{ reviews: ReviewMemoMeta[] }>(`/api/reviews?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<CitationScan>(`/api/citations?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<SourceInventory>(`/api/sources?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<{ maps: EvidenceMapMeta[] }>(`/api/evidence-maps?workspaceId=${encodeURIComponent(workspaceId)}`),
+        apiJson<{ reports: ClaimCheckMeta[] }>(`/api/claim-checks?workspaceId=${encodeURIComponent(workspaceId)}`),
+      ]);
+      setFiles(fileData.files);
+      setPinnedPaths(contextData.pinnedPaths);
+      setChats(chatData.chats);
+      setReviews(reviewData.reviews);
+      setCitations(citationData);
+      setSources(sourceData);
+      setEvidenceMaps(evidenceMapData.maps);
+      setClaimChecks(claimCheckData.reports);
 
-    const workspace = knownWorkspaces.find((candidate) => candidate.id === workspaceId) ?? fileData.workspace;
-    const paths = new Set(fileData.files.map((file) => file.path));
-    const nextPath = workspace.lastDocumentPath && paths.has(workspace.lastDocumentPath)
-      ? workspace.lastDocumentPath
-      : fileData.files.find((file) => file.extension === '.tex')?.path ?? fileData.files[0]?.path ?? '';
+      const workspace = knownWorkspaces.find((candidate) => candidate.id === workspaceId) ?? fileData.workspace;
+      const paths = new Set(fileData.files.map((file) => file.path));
+      const nextPath = workspace.lastDocumentPath && paths.has(workspace.lastDocumentPath)
+        ? workspace.lastDocumentPath
+        : fileData.files.find((file) => file.extension === '.tex')?.path ?? fileData.files[0]?.path ?? '';
 
-    if (nextPath) await loadDocument(nextPath, workspaceId);
-    else clearDocument();
+      if (nextPath) await loadDocument(nextPath, workspaceId, undefined, true);
+      else clearDocument();
 
-    const savedChatId = window.localStorage.getItem(`octave:chat:${workspaceId}`);
-    const chat = chatData.chats.find((candidate) => candidate.id === savedChatId) ?? chatData.chats[0];
-    if (chat) await loadChat(chat.id, workspaceId, false);
-    else {
-      setActiveChatId('');
-      setChatDocumentPath('');
-      setMessages([]);
+      const savedChatId = window.localStorage.getItem(`octave:chat:${workspaceId}`);
+      const chat = chatData.chats.find((candidate) => candidate.id === savedChatId) ?? chatData.chats[0];
+      if (chat) await loadChat(chat.id, workspaceId, false);
+      else {
+        setActiveChatId('');
+        setChatDocumentPath('');
+        setMessages([]);
+      }
+    } finally {
+      documentOperation.current = false;
+      setDocumentLoading(false);
     }
   }
 
@@ -328,12 +363,17 @@ export default function OctavePage() {
   }
 
   async function removeWorkspace(workspaceId: string): Promise<void> {
-    const data = await apiJson<{ workspaces: Workspace[] }>(`/api/workspaces?id=${encodeURIComponent(workspaceId)}`, { method: 'DELETE' });
-    setWorkspaces(data.workspaces);
-    if (workspaceId === activeWorkspaceId) {
-      const next = data.workspaces[0];
-      if (next) await loadWorkspace(next.id, data.workspaces);
-      else {
+    if (documentOperation.current) throw new Error('Wait for the current document operation to finish.');
+    const removingActive = workspaceId === activeWorkspaceId;
+    if (removingActive && !allowDiscard()) return;
+    beginDocumentOperation();
+    setDocumentLoading(true);
+    let data: { workspaces: Workspace[] };
+    try {
+      data = await apiJson<{ workspaces: Workspace[] }>(`/api/workspaces?id=${encodeURIComponent(workspaceId)}`, { method: 'DELETE' });
+      setWorkspaces(data.workspaces);
+      if (removingActive) {
+        workspaceRef.current = '';
         setActiveWorkspaceId('');
         clearDocument();
         setFiles([]);
@@ -346,74 +386,146 @@ export default function OctavePage() {
         setClaimChecks([]);
         setWorkspaceFormOpen(true);
       }
+    } finally {
+      documentOperation.current = false;
+      setDocumentLoading(false);
     }
+    if (removingActive && data.workspaces[0]) await loadWorkspace(data.workspaces[0].id, data.workspaces, true);
   }
 
   async function refreshFiles(preferredPath = selectedPath): Promise<void> {
     if (!activeWorkspaceId) return;
+    const generation = documentGeneration.current;
     const data = await apiJson<{ files: OctaveFile[] }>(`/api/files?workspaceId=${encodeURIComponent(activeWorkspaceId)}`);
-    setFiles(data.files);
-    if (preferredPath && !data.files.some((file) => file.path === preferredPath)) clearDocument();
+    if (generation === documentGeneration.current) setFiles(data.files);
   }
 
-  async function loadDocument(documentPath: string, workspaceId = activeWorkspaceId, focusLine?: number): Promise<void> {
-    const data = await apiJson<{
-      path: string;
-      extension: string;
-      content: string;
-      pdfAvailable: boolean;
-      readOnly: boolean;
-      extractionWarnings: string[];
-    }>(`/api/document?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}`);
-    setSelectedPath(data.path);
-    setDocumentExtension(data.extension);
-    setDocumentReadOnly(data.readOnly);
-    setExtractionWarnings(data.extractionWarnings);
-    setContent(data.content);
-    setSavedContent(data.content);
-    setPdfUrl(data.pdfAvailable ? pdfEndpoint(workspaceId, data.path) : '');
-    setRevision(null);
-    setError('');
-
-    if (focusLine) {
-      setWorkView('editor');
-      window.setTimeout(() => focusEditorLine(focusLine, data.content), 50);
+  async function loadDocument(documentPath: string, workspaceId = activeWorkspaceId, focusLine?: number, alreadyLocked = false): Promise<void> {
+    if (workspaceId !== workspaceRef.current) return;
+    if (!alreadyLocked) {
+      if (!allowDiscard()) return;
+      beginDocumentOperation();
+    }
+    setDocumentLoading(true);
+    const generation = ++documentGeneration.current;
+    try {
+      const data = await apiJson<{
+        path: string; extension: string; content: string; contentHash: string | null;
+        pdfAvailable: boolean; readOnly: boolean; extractionWarnings: string[];
+      }>(`/api/document?workspaceId=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(documentPath)}`);
+      if (generation !== documentGeneration.current) return;
+      setSelectedPath(data.path);
+      setDocumentExtension(data.extension);
+      setDocumentReadOnly(data.readOnly);
+      setExtractionWarnings(data.extractionWarnings);
+      setContent(data.content);
+      setSavedContent(data.content);
+      setDocumentHash(data.contentHash);
+      setPdfUrl(data.pdfAvailable ? pdfEndpoint(workspaceId, data.path) : '');
+      setRevision(null);
+      setIncludedHunks(new Set());
+      setError('');
+      if (focusLine) {
+        setWorkView('editor');
+        window.setTimeout(() => { if (generation === documentGeneration.current) focusEditorLine(focusLine, data.content); }, 50);
+      }
+    } finally {
+      if (!alreadyLocked) {
+        documentOperation.current = false;
+        setDocumentLoading(false);
+      }
     }
   }
 
-  async function saveDocument(nextContent = content): Promise<void> {
-    if (!activeWorkspaceId || !selectedPath || documentReadOnly) return;
+  function acceptSavedVersion(data: VersionedDocumentResult): void {
+    if (data.contentHash !== documentHash) setPdfUrl('');
+    setContent(data.content);
+    setSavedContent(data.content);
+    setDocumentHash(data.contentHash);
+    setHistoryRefresh((value) => value + 1);
+    setError(data.historyWarning ?? '');
+  }
+
+  async function saveDocument(nextContent = content, attribution?: RevisionAttribution): Promise<string> {
+    if (!activeWorkspaceId || !selectedPath || documentReadOnly || !documentHash) throw new Error('Open an editable manuscript before saving.');
+    beginDocumentOperation();
     setSaving(true);
     try {
-      await apiJson('/api/document', {
+      const data = await apiJson<VersionedDocumentResult>('/api/document', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath, content: nextContent }),
+        body: JSON.stringify({ workspaceId: activeWorkspaceId, path: selectedPath, content: nextContent, expectedHash: documentHash,
+          ...(attribution ? { change: { kind: 'revision', revision: attribution } } : {}) }),
       });
-      setContent(nextContent);
-      setSavedContent(nextContent);
-      setError('');
-      await refreshFiles(selectedPath);
+      acceptSavedVersion(data);
+      await refreshFiles(selectedPath).catch(() => setError(data.historyWarning ?? 'Saved locally, but the file list could not refresh.'));
+      return data.contentHash;
     } finally {
+      documentOperation.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function checkpoint(label: string): Promise<void> {
+    if (dirty || !documentHash || documentReadOnly) throw new Error('Save the manuscript before creating a checkpoint.');
+    beginDocumentOperation();
+    setSaving(true);
+    try {
+      await apiJson('/api/history', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'checkpoint', workspaceId: activeWorkspaceId, path: selectedPath, expectedHash: documentHash, label }),
+      });
+      setHistoryRefresh((value) => value + 1);
+      setError('');
+    } finally {
+      documentOperation.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function restoreVersion(versionId: string): Promise<void> {
+    if (dirty || !documentHash || documentReadOnly) throw new Error('Save or reload the manuscript before restoring history.');
+    if (!window.confirm('Restore this version? The current saved manuscript will remain in history.')) return;
+    beginDocumentOperation();
+    setSaving(true);
+    try {
+      const data = await apiJson<VersionedDocumentResult>('/api/history', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'restore', workspaceId: activeWorkspaceId, path: selectedPath, expectedHash: documentHash, versionId }),
+      });
+      acceptSavedVersion(data);
+      setRevision(null);
+      setIncludedHunks(new Set());
+      setPdfUrl('');
+      setCompileLog('Version restored. Recompile to refresh the PDF artifact.');
+      await refreshFiles(selectedPath).catch(() => setError(data.historyWarning ?? 'Restored locally, but the file list could not refresh.'));
+    } finally {
+      documentOperation.current = false;
       setSaving(false);
     }
   }
 
   async function createDocument(): Promise<void> {
     const documentPath = newDocumentPath.trim();
-    if (!documentPath || !activeWorkspaceId) return;
-    const starter = documentPath.endsWith('.tex')
-      ? '\\documentclass{article}\n\\usepackage{amsmath,amssymb}\n\\title{Untitled Research Note}\n\\author{}\n\\begin{document}\n\\maketitle\n\n\\section{Introduction}\n\n\\end{document}\n'
-      : '';
-    await apiJson('/api/document', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceId: activeWorkspaceId, path: documentPath, content: starter }),
-    });
-    setNewDocumentPath('paper.tex');
-    await refreshFiles(documentPath);
-    await loadDocument(documentPath);
-    setWorkView('editor');
+    if (!documentPath || !activeWorkspaceId || !allowDiscard()) return;
+    beginDocumentOperation();
+    setDocumentLoading(true);
+    try {
+      const starter = documentPath.endsWith('.tex')
+        ? '\\documentclass{article}\n\\usepackage{amsmath,amssymb}\n\\title{Untitled Research Note}\n\\author{}\n\\begin{document}\n\\maketitle\n\n\\section{Introduction}\n\n\\end{document}\n'
+        : '';
+      await apiJson('/api/document', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: activeWorkspaceId, path: documentPath, content: starter, expectedHash: null }),
+      });
+      setNewDocumentPath('paper.tex');
+      await refreshFiles(documentPath);
+      await loadDocument(documentPath, activeWorkspaceId, undefined, true);
+      setWorkView('editor');
+    } finally {
+      documentOperation.current = false;
+      setDocumentLoading(false);
+    }
   }
 
   async function compileActiveDocument(): Promise<void> {
@@ -889,10 +1001,11 @@ export default function OctavePage() {
 
   async function proposeRevision(): Promise<void> {
     const instruction = chatInput.trim();
-    if (!instruction || !selectedPath || !activeWorkspaceId) return;
+    if (!instruction || !selectedPath || !activeWorkspaceId || !documentHash || documentReadOnly || documentOperation.current) return;
+    const generation = documentGeneration.current;
     setRevising(true);
     try {
-      if (dirty) await saveDocument();
+      const baseHash = dirty ? await saveDocument() : documentHash;
       const proposal = await apiJson<RevisionPreview>('/api/revise', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -900,10 +1013,12 @@ export default function OctavePage() {
           workspaceId: activeWorkspaceId,
           path: selectedPath,
           instruction,
+          expectedHash: baseHash,
           provider: providerId,
           model: modelId || undefined,
         }),
       });
+      if (generation !== documentGeneration.current) return;
       const hunks = buildDiffHunks(proposal.before, proposal.after);
       setRevision(proposal);
       setIncludedHunks(new Set(hunks.map((hunk) => hunk.id)));
@@ -915,9 +1030,18 @@ export default function OctavePage() {
   }
 
   async function applyRevision(): Promise<void> {
-    if (!revision) return;
+    if (!revision || !includedHunks.size) return;
+    if (dirty || revision.workspaceId !== activeWorkspaceId || revision.path !== selectedPath || revision.baseHash !== documentHash) {
+      throw new Error('This proposal is based on a different manuscript version. Save or reload your changes and request a fresh proposal.');
+    }
     const finalContent = materializeRevision(revision.before, revision.after, revisionHunks, includedHunks);
-    await saveDocument(finalContent);
+    await saveDocument(finalContent, {
+      providerId: revision.providerId,
+      ...(revision.modelId ? { modelId: revision.modelId } : {}),
+      instruction: revision.instruction,
+      selectedHunks: [...includedHunks],
+      totalHunks: revisionHunks.length,
+    });
     setRevision(null);
     setIncludedHunks(new Set());
     setPdfUrl('');
@@ -967,6 +1091,8 @@ export default function OctavePage() {
   }
 
   function clearDocument(): void {
+    documentGeneration.current++;
+    setDocumentHash(null);
     setSelectedPath('');
     setDocumentExtension('');
     setDocumentReadOnly(false);
@@ -981,7 +1107,7 @@ export default function OctavePage() {
     setError(problem instanceof Error ? problem.message : String(problem || 'Unknown error'));
   }
 
-  const guard = (operation: () => Promise<void>) => () => operation().catch(showError);
+  const guard = (operation: () => Promise<unknown>) => () => operation().catch(showError);
 
   function parseModelError(content: string): { message: string; assistantContent: string } | null {
     const match = content.match(/\[Octave model error:\s*([\s\S]*?)\]\s*$/);
@@ -1102,7 +1228,8 @@ export default function OctavePage() {
             <button className="button button-quiet review-button" disabled={!selectedPath || chatLoading} onClick={() => sendChat(REVIEW_PROMPT, true).catch(showError)}><Icon name="spark" size={15}/>Review paper</button>
             <button className="button button-quiet" disabled={!selectedPath || checkingClaims} onClick={guard(checkDraftClaims)}><Icon name="quote" size={15}/>{checkingClaims ? 'Checking...' : 'Check claims'}</button>
             <button className="button button-quiet submission-button" disabled={!activeWorkspaceId || submissionBusy !== null} onClick={() => openSubmissionDesk().catch(showError)}><Icon name="file" size={15}/>Submit</button>
-            <button className="button button-primary" disabled={!selectedPath || !dirty || saving || documentReadOnly} onClick={guard(() => saveDocument())}>{documentReadOnly ? 'Read only' : saving ? 'Saving...' : 'Save'}</button>
+            {selectedPath && <button className="button button-quiet" disabled={saving || documentLoading} onClick={guard(() => loadDocument(selectedPath))}>Reload</button>}
+            <button className="button button-primary" disabled={!selectedPath || !dirty || saving || documentLoading || documentReadOnly} onClick={guard(() => saveDocument())}>{documentReadOnly ? 'Read only' : saving ? 'Saving...' : 'Save'}</button>
           </div>
         </header>
 
@@ -1127,6 +1254,7 @@ export default function OctavePage() {
                 ['chat', 'Chat'],
                 ['review', revision ? `Review (${revisionHunks.length})` : 'Review'],
                 ...(activeReview ? [['memo', 'Memo'] as [WorkView, string]] : []),
+                ['history', 'History'],
                 ['submission', 'Submission'],
                 ['log', 'Log'],
                 ['pdf', 'PDF'],
@@ -1146,7 +1274,11 @@ export default function OctavePage() {
                       <textarea
                         ref={editorRef}
                         value={content}
-                        onChange={(event) => setContent(event.target.value)}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setContent(savedContent.includes('\r\n') && !savedContent.replace(/\r\n/g, '').includes('\n')
+                            ? value.replace(/\r?\n/g, '\r\n') : value);
+                        }}
                         onScroll={(event) => {
                           if (lineGutterRef.current) lineGutterRef.current.scrollTop = event.currentTarget.scrollTop;
                         }}
@@ -1157,7 +1289,7 @@ export default function OctavePage() {
                           }
                         }}
                         spellCheck={false}
-                        readOnly={documentReadOnly}
+                        readOnly={documentReadOnly || saving || documentLoading}
                         aria-label="Research document editor"
                       />
                       <footer className="editor-status"><span>{documentExtension || 'document'}{documentReadOnly ? ' · extracted preview' : ''}</span><span>{lineCount} lines · {wordCount.toLocaleString()} words</span></footer>
@@ -1176,7 +1308,7 @@ export default function OctavePage() {
                     input={chatInput}
                     loading={chatLoading}
                     revising={revising}
-                    canRevise={!documentReadOnly}
+                    canRevise={!documentReadOnly && !saving && !documentLoading}
                     selectedPath={selectedPath}
                     scope={chatScope}
                     documentPath={chatDocumentPath || selectedPath}
@@ -1203,12 +1335,24 @@ export default function OctavePage() {
                   <RevisionPanel
                     revision={revision}
                     includedHunks={includedHunks}
-                    busy={saving}
+                    busy={saving || documentLoading}
+                    applyBlocked={dirty || revision?.baseHash !== documentHash}
                     onToggleHunk={toggleHunk}
                     onIncludeAll={() => setIncludedHunks(new Set(revisionHunks.map((hunk) => hunk.id)))}
                     onExcludeAll={() => setIncludedHunks(new Set())}
                     onApply={() => applyRevision().catch(showError)}
                     onDiscard={() => { setRevision(null); setIncludedHunks(new Set()); }}
+                  />
+                )}
+
+                {workView === 'history' && (
+                  <HistoryPanel
+                    key={activeWorkspaceId + ':' + selectedPath}
+                    workspaceId={activeWorkspaceId} path={selectedPath}
+                    currentHash={documentReadOnly ? null : documentHash} savedContent={savedContent}
+                    dirty={dirty} busy={saving || documentLoading} refresh={historyRefresh}
+                    onCheckpoint={checkpoint} onRestore={restoreVersion}
+                    onReload={() => loadDocument(selectedPath)}
                   />
                 )}
 

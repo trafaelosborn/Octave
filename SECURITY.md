@@ -14,7 +14,7 @@ The Electron build selects an ephemeral loopback port, loads only that origin in
 
 Python and R execution is not a sandbox. Octave validates the selected script path, invokes a fixed interpreter without a shell, bounds captured output, and applies a timeout, but the script still runs with the permissions of the Octave process. Run only code you trust.
 
-The `.octave/` directory inside a workspace contains local chat history. It should not be committed with research material unless that is intentional.
+The `.octave/` directory inside a workspace contains local chat history, manuscript version history (including old source and revision instructions), and other private workspace metadata. It should not be committed with research material unless that is intentional.
 
 ## Submission packaging
 

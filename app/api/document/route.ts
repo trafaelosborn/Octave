@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { readDocument, resolveExistingResearchPath, resolvePdfArtifactPath, writeDocument } from '@trafaelosborn/octave/core';
+import { readDocument, resolveExistingResearchPath, resolvePdfArtifactPath, documentContentHash, saveVersionedDocument, DocumentConflictError, type RevisionAttribution } from '@trafaelosborn/octave/core';
 import { getWorkspace, updateLastDocument } from '../../lib/workspaces';
 import { jsonError, readJsonBody } from '../../lib/http';
 
@@ -19,44 +19,49 @@ export async function GET(request: Request): Promise<Response> {
       ? await safePdfAvailable(document.path, workspace.rootPath)
       : false;
 
+    let editable = document.editable && !document.truncated && !document.path.toLowerCase().startsWith('.octave/versions/');
+    const extractionWarnings = [...document.warnings];
+    if (editable && stat.size <= 8_000_000) {
+      const bytes = await fs.readFile(resolved.absolute);
+      if (!Buffer.from(document.content, 'utf8').equals(bytes)) {
+        editable = false;
+        extractionWarnings.push('The file is not valid UTF-8 or changed while loading; reload before editing.');
+      }
+    } else if (editable) editable = false;
     await updateLastDocument(workspace.id, document.path);
     return Response.json({
       path: document.path,
       extension: resolved.extension,
       content: document.content,
-      readOnly: !document.editable,
-      extractionWarnings: document.warnings,
+      readOnly: !editable,
+      contentHash: editable ? documentContentHash(document.content) : null,
+      extractionWarnings,
       truncated: document.truncated,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       pdfAvailable,
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, error instanceof DocumentConflictError ? 409 : 400);
   }
 }
 
 export async function PUT(request: Request): Promise<Response> {
   try {
-    const body = await readJsonBody<{ workspaceId?: string; path?: string; content?: string }>(request);
+    const body = await readJsonBody<{ workspaceId?: string; path?: string; content: string; expectedHash: string | null; change?: {kind: 'save'} | {kind: 'revision'; revision: RevisionAttribution} }>(request);
     const workspace = await getWorkspace(body.workspaceId);
-    const content = body.content ?? '';
-    if (content.length > MAX_DOCUMENT_CHARS) throw new Error('Document exceeds the 2,000,000 character editor limit.');
-
-    const document = await writeDocument(body.path ?? '', workspace.rootPath, content);
-    const stat = await fs.stat(document.absolute);
-    await updateLastDocument(workspace.id, document.relative);
-    return Response.json({
-      path: document.relative,
-      extension: document.extension,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      pdfAvailable: document.extension === '.tex'
-        ? await safePdfAvailable(document.relative, workspace.rootPath)
-        : false,
+    const result = await saveVersionedDocument(workspace.rootPath, {
+      path: body.path ?? '', content: body.content, expectedHash: body.expectedHash,
+      ...(body.change ? { change: body.change } : {}),
     });
+    try {
+      await updateLastDocument(workspace.id, result.path);
+    } catch {
+      result.historyWarning = [result.historyWarning, 'Saved locally, but the workspace could not remember the last opened document.'].filter(Boolean).join(' ');
+    }
+    return Response.json(result);
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, error instanceof DocumentConflictError ? 409 : 400);
   }
 }
 

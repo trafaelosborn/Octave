@@ -1,4 +1,4 @@
-import { readDocument } from '@trafaelosborn/octave/core';
+import { readDocument, documentContentHash, DocumentConflictError } from '@trafaelosborn/octave/core';
 import type { Message } from '@trafaelosborn/octave/providers';
 import { jsonError, readJsonBody } from '../../lib/http';
 import { createProvider } from '../../lib/providers';
@@ -15,17 +15,20 @@ export async function POST(request: Request): Promise<Response> {
       workspaceId?: string;
       path?: string;
       instruction?: string;
+      expectedHash?: string;
       provider?: string;
       model?: string;
     }>(request);
     const instruction = body.instruction?.trim() ?? '';
-    if (!instruction) throw new Error('A revision instruction is required.');
+    if (!instruction || instruction.length > 8000) throw new Error('A revision instruction of up to 8,000 characters is required.');
 
     const workspace = await getWorkspace(body.workspaceId);
     const document = await readDocument(body.path ?? '', workspace.rootPath, MAX_REVISION_CHARS);
     if (!document.editable) throw new Error('Extracted document previews are read-only and cannot be revised in place.');
     if (document.truncated) throw new Error('Document is too large for the revision workflow.');
 
+    const baseHash = documentContentHash(document.content);
+    if (body.expectedHash !== baseHash) throw new DocumentConflictError('The manuscript has changed since it was opened. Reload it before proposing revisions.');
     const providerId = body.provider ?? process.env.OCTAVE_DEFAULT_PROVIDER ?? 'ollama';
     let after: string;
     if (providerId === 'demo') {
@@ -60,15 +63,20 @@ export async function POST(request: Request): Promise<Response> {
       after = extractRevision(response);
     }
 
+    if (after.length > MAX_REVISION_CHARS) throw new Error('Revision exceeds the editor limit.');
     if (after === document.content) throw new Error('The provider returned no document changes.');
     return Response.json({
+      workspaceId: workspace.id,
+      baseHash,
+      providerId,
+      modelId: providerId === 'demo' ? 'demo' : body.model || undefined,
       path: document.path,
       instruction,
       before: document.content,
       after,
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, error instanceof DocumentConflictError ? 409 : 400);
   }
 }
 
