@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveExistingDocumentPath, resolvePdfArtifactPath } from './path.js';
+import { documentContentHash, readCompilationReceipt, withDocumentCompilation, DocumentConflictError, type CompilationReceipt } from './document-history.js';
+import { parseCompileDiagnostics, type CompileDiagnostic } from './compile-diagnostics.js';
 
 export type CompileEngine = 'pdflatex' | 'lualatex' | 'tectonic';
 
@@ -21,6 +23,8 @@ export interface CompileResult {
   rerunRequested: boolean;
   pdfAvailable: boolean;
   pdfPath: string;
+  sourceHash: string;
+  diagnostics: CompileDiagnostic[];
 }
 
 export interface CompileOptions {
@@ -28,6 +32,7 @@ export interface CompileOptions {
   maxPasses?: number;
   timeoutMs?: number;
   texPath?: string;
+  expectedHash?: string;
 }
 
 const ENGINES = new Set<CompileEngine>(['pdflatex', 'lualatex', 'tectonic']);
@@ -58,33 +63,75 @@ export async function compileDocument(
   if (source.extension !== '.tex') {
     throw new Error('Only .tex documents can be compiled.');
   }
-  const pdf = await resolvePdfArtifactPath(source.relative, workspaceRoot);
-
-  const result = await runCompilation(engine, source.absolute, {
-    ...options,
-    maxPasses,
-    timeoutMs,
+  return withDocumentCompilation(workspaceRoot, source.relative, options.expectedHash, async (context) => {
+    const pdf = await resolvePdfArtifactPath(context.relative, workspaceRoot);
+    const prior = await pdfFingerprint(pdf.absolute);
+    await context.receipt('building');
+    try {
+      const result = await runCompilation(engine, context.absolute, { ...options, maxPasses, timeoutMs });
+      const diagnostics = await parseCompileDiagnostics(result.log, context.absolute, workspaceRoot);
+      let unchanged = true;
+      try { await context.assertUnchanged(); } catch (error) {
+        if (!(error instanceof DocumentConflictError)) throw error;
+        unchanged = false;
+      }
+      const artifact = await pdfFingerprint(pdf.absolute);
+      const generated = artifact && (!prior || !sameFingerprint(prior, artifact));
+      const ok = result.ok && unchanged && !!generated;
+      let log = result.log;
+      if (!unchanged) log += '\n\nThe source changed during compilation. Reload and compile again.';
+      else if (result.ok && !generated) log += '\n\nThe compiler exited successfully but did not produce a fresh PDF.';
+      if (!ok && !diagnostics.some((item) => item.severity === 'error')) {
+        diagnostics.push({ severity: 'error', message: !unchanged ? 'Manuscript changed during compilation.' :
+          result.ok ? 'No fresh PDF was produced.' : 'Compilation failed. See the raw log for details.' });
+      }
+      await context.receipt(ok ? 'success' : 'failed', ok ? artifact! : undefined);
+      return { ...result, ok, log, diagnostics, sourceHash: context.sourceHash, pdfAvailable: ok, pdfPath: pdf.relative };
+    } catch (error) {
+      await context.receipt('failed').catch(() => {});
+      throw error;
+    }
   });
-  let pdfAvailable = false;
-  try {
-    await fs.access(pdf.absolute);
-    pdfAvailable = true;
-  } catch {
-    // Compilation failures normally do not produce a PDF.
-  }
+}
 
-  return {
-    ...result,
-    pdfAvailable,
-    pdfPath: pdf.relative,
-  };
+/** Imported PDFs without a receipt may be newer than the source; an Octave-produced
+ * artifact must match a successful receipt for the exact current source and PDF. */
+export async function hasCurrentCompiledPdf(documentPath: string, workspaceRoot: string, expectedHash?: string): Promise<boolean> {
+  try {
+    const source = await resolveExistingDocumentPath(documentPath, workspaceRoot);
+    const pdf = await resolvePdfArtifactPath(documentPath, workspaceRoot);
+    const artifact = await pdfFingerprint(pdf.absolute);
+    if (!artifact) return false;
+    const receipt = await readCompilationReceipt(workspaceRoot, documentPath);
+    const stat = await fs.stat(source.absolute);
+    if (stat.size > 8_000_000) return false;
+    const sourceHash = documentContentHash(await fs.readFile(source.absolute));
+    if (expectedHash !== undefined && sourceHash !== expectedHash) return false;
+    return receipt ? receipt.state === 'success' && receipt.sourceHash === sourceHash && !!receipt.artifact && sameFingerprint(receipt.artifact, artifact)
+      : artifact.mtimeMs >= stat.mtimeMs;
+  } catch { return false; }
+}
+
+async function pdfFingerprint(file: string): Promise<NonNullable<CompilationReceipt['artifact']> | null> {
+  try {
+    const handle = await fs.open(file, 'r');
+    try {
+      const stat = await handle.stat();
+      const header = Buffer.alloc(5);
+      if (!stat.isFile() || stat.size < 5 || (await handle.read(header, 0, 5, 0)).bytesRead !== 5 || header.toString('ascii') !== '%PDF-') return null;
+      return { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
+    } finally { await handle.close(); }
+  } catch { return null; }
+}
+function sameFingerprint(a: NonNullable<CompilationReceipt['artifact']>, b: NonNullable<CompilationReceipt['artifact']>): boolean {
+  return a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
 async function runCompilation(
   engine: CompileEngine,
   absolutePath: string,
   options: Required<Pick<CompileOptions, 'maxPasses' | 'timeoutMs'>> & CompileOptions,
-): Promise<Omit<CompileResult, 'pdfAvailable' | 'pdfPath'>> {
+): Promise<Omit<CompileResult, 'pdfAvailable' | 'pdfPath' | 'sourceHash' | 'diagnostics'>> {
   const maxPasses = engine === 'tectonic' ? 1 : options.maxPasses;
   const passes: CompilePass[] = [];
   const logs: string[] = [];
@@ -151,6 +198,7 @@ function runSinglePass(
 
     let log = '';
     let settled = false;
+    let interrupted = '';
 
     const finish = (passOk: boolean, code: number | null, extra = ''): void => {
       if (settled) return;
@@ -165,21 +213,22 @@ function runSinglePass(
     };
 
     const timer = setTimeout(() => {
-      processHandle.kill();
-      finish(false, null, `\nTimed out after ${Math.round(options.timeoutMs / 1000)} seconds.`);
+      interrupted = `\nTimed out after ${Math.round(options.timeoutMs / 1000)} seconds.`;
+      processHandle.kill('SIGKILL');
     }, options.timeoutMs);
 
     const appendOutput = (data: Buffer): void => {
+      if (interrupted) return;
       log += data.toString();
       if (log.length <= MAX_COMPILER_OUTPUT_CHARS) return;
       log = `${log.slice(0, MAX_COMPILER_OUTPUT_CHARS)}\n[Compiler output truncated at ${MAX_COMPILER_OUTPUT_CHARS.toLocaleString()} characters.]`;
-      processHandle.kill();
-      finish(false, null);
+      interrupted = '\nCompiler output limit exceeded.';
+      processHandle.kill('SIGKILL');
     };
     processHandle.stdout.on('data', appendOutput);
     processHandle.stderr.on('data', appendOutput);
     processHandle.on('error', (error) => finish(false, null, `\n${error.message}`));
-    processHandle.on('close', (code) => finish(code === 0, code));
+    processHandle.on('close', (code) => finish(!interrupted && code === 0, code, interrupted));
   });
 }
 

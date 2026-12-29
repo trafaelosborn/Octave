@@ -15,3 +15,4 @@ export * from './review.js';
 export * from './source-inventory.js';
 export * from './submission.js';
 export * from './document-history.js';
+export * from './compile-diagnostics.js';

@@ -4,6 +4,7 @@ export function PdfPane({
   pdfUrl,
   selectedPath,
   compiling,
+  disabled = false,
   engine,
   onEngineChange,
   onCompile,
@@ -11,11 +12,12 @@ export function PdfPane({
   pdfUrl: string;
   selectedPath: string;
   compiling: boolean;
+  disabled?: boolean;
   engine: CompileEngine;
   onEngineChange: (engine: CompileEngine) => void;
   onCompile: () => void;
 }) {
-  const canCompile = selectedPath.endsWith('.tex');
+  const canCompile = selectedPath.toLowerCase().endsWith('.tex');
   return (
     <aside className="pdf-pane">
       <header className="pane-header pdf-header">
@@ -24,12 +26,12 @@ export function PdfPane({
           <h2>{compiling ? 'Compiling document' : 'PDF preview'}</h2>
         </div>
         <div className="pdf-actions">
-          <select value={engine} onChange={(event) => onEngineChange(event.target.value as CompileEngine)} aria-label="LaTeX engine">
+          <select disabled={compiling || disabled} value={engine} onChange={(event) => onEngineChange(event.target.value as CompileEngine)} aria-label="LaTeX engine">
             <option value="pdflatex">pdfLaTeX</option>
             <option value="lualatex">LuaLaTeX</option>
             <option value="tectonic">Tectonic</option>
           </select>
-          <button className="button button-secondary" disabled={!canCompile || compiling} onClick={onCompile}>
+          <button className="button button-secondary" disabled={!canCompile || compiling || disabled} onClick={onCompile}>
             {compiling ? 'Compiling...' : 'Compile'}
           </button>
         </div>
@@ -39,7 +41,7 @@ export function PdfPane({
       ) : (
         <div className="empty-pane pdf-empty">
           <div className="paper-stack" aria-hidden="true"><span/><span/><span/></div>
-          <h3>No compiled artifact yet</h3>
+          <h3>No current compiled artifact</h3>
           <p>{canCompile ? 'Compile the active TeX document to keep the paper visible beside your work.' : 'Open a TeX document to create a PDF preview.'}</p>
         </div>
       )}

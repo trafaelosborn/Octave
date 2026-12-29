@@ -103,9 +103,9 @@ export function HistoryPanel({ workspaceId, path, currentHash, savedContent, dir
               </div>
               {version.state === 'pending' && <p className="history-notice">Recovery candidate. Its source was stored before a write, but that write was not confirmed.</p>}
               {version.revision && <div className="history-attribution">
-                <strong>{version.revision.providerId}{version.revision.modelId ? ' / ' + version.revision.modelId : ''} · {version.revision.selectedHunks.length}/{version.revision.totalHunks} hunks</strong>
+                <strong>{version.revision.providerId}{version.revision.modelId ? ' / ' + version.revision.modelId : ''} · {version.revision.lineSelection ? `${version.revision.lineSelection.accepted}/${version.revision.lineSelection.total} changed lines` : `${version.revision.selectedHunks.length}/${version.revision.totalHunks} hunks`}</strong>
                 <p>{version.revision.instruction}</p>
-                <details><summary>Selected changes</summary><code>{version.revision.selectedHunks.join(', ')}</code></details>
+                <details><summary>Selected changes</summary><code>{version.revision.lineSelection ? version.revision.lineSelection.ranges.map((range) => `${range.kind} ${range.start}${range.end === range.start ? '' : '–' + range.end}`).join(', ') : version.revision.selectedHunks.join(', ')}</code></details>
               </div>}
               {version.restoredFromId && <p className="history-notice">Restored from {version.restoredFromId}</p>}
               {version.content === savedContent ? <p className="history-notice">This version exactly matches the saved manuscript.</p> : limited ? <p className="history-notice">Large document: comparison omitted for responsiveness. Preview below is bounded; restore uses the complete verified source.</p> : <>

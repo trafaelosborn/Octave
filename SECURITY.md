@@ -12,6 +12,8 @@ The development and production server scripts bind to `127.0.0.1` by default. Oc
 
 The Electron build selects an ephemeral loopback port, loads only that origin in its application window, blocks cross-origin navigation, and permits only HTTPS links to open externally. Its renderer is sandboxed with Node integration disabled. A context-isolated preload exposes narrow workspace-folder and provider-settings operations; general privileged Electron APIs are not passed through to application code. Each privileged request validates that it came from Octave's private application origin.
 
+TeX compilation is not a sandbox. Octave invokes a fixed engine, serializes cooperating saves and compiles of the same manuscript, checks the root source hash before and after compilation, and only links diagnostic paths that resolve inside the workspace. TeX can still access files and write compiler outputs with the process permissions; compile only trusted source. The receipt is not an attestation of all included inputs.
+
 Python and R execution is not a sandbox. Octave validates the selected script path, invokes a fixed interpreter without a shell, bounds captured output, and applies a timeout, but the script still runs with the permissions of the Octave process. Run only code you trust.
 
 The `.octave/` directory inside a workspace contains local chat history, manuscript version history (including old source and revision instructions), and other private workspace metadata. It should not be committed with research material unless that is intentional.
