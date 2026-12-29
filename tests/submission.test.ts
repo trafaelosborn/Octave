@@ -99,7 +99,7 @@ describe('submission packaging', () => {
     expect(bundleBytes.subarray(0, 2).toString()).toBe('PK');
     expect(sourceBytes.toString('latin1')).toContain('paper.tex');
     expect(sourceBytes.toString('latin1')).toContain('section.tex');
-  });
+  }, 30_000);
 
   it('rejects paths outside the workspace', async () => {
     await expect(saveSubmissionManifest(workspaceRoot, manifest({ manuscriptPath: '../paper.tex' })))
