@@ -68,7 +68,7 @@ describe('workspace paths', () => {
   it('resolves PDF artifacts against the real workspace boundary', async () => {
     const missingPdf = await resolvePdfArtifactPath('paper.tex', workspaceRoot);
     expect(missingPdf.relative).toBe('paper.pdf');
-    expect(missingPdf.absolute).toBe(path.join(workspaceRoot, 'paper.pdf'));
+    expect(missingPdf.absolute).toBe(path.join(await fs.realpath(workspaceRoot), 'paper.pdf'));
 
     await fs.writeFile(path.join(workspaceRoot, 'paper.pdf'), 'pdf', 'utf8');
     const existingPdf = await resolvePdfArtifactPath('paper.tex', workspaceRoot);
@@ -82,6 +82,18 @@ describe('workspace paths', () => {
       await fs.writeFile(outsidePdf, 'secret', 'utf8');
       await fs.symlink(outsidePdf, path.join(workspaceRoot, 'paper.pdf'));
       await expect(resolvePdfArtifactPath('paper.tex', workspaceRoot)).rejects.toThrow('escapes');
+    } finally {
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects directory links and junctions that leave the workspace', async () => {
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'octave-junction-outside-'));
+    try {
+      await fs.writeFile(path.join(outsideRoot, 'secret.tex'), 'secret', 'utf8');
+      await fs.symlink(outsideRoot, path.join(workspaceRoot, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+      await expect(resolveExistingDocumentPath('linked/secret.tex', workspaceRoot)).rejects.toThrow('escapes');
+      await expect(writeDocument('linked/new.tex', workspaceRoot, 'no')).rejects.toThrow('escapes');
     } finally {
       await fs.rm(outsideRoot, { recursive: true, force: true });
     }

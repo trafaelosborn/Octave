@@ -17,7 +17,7 @@ Octave brings a source editor, document conversations, reviewable changes, citat
 
 ## Run the example locally
 
-Requires Node.js 20 or newer. From a checkout:
+Requires Node.js 24.22.1 or newer in the Node 24 LTS line. From a checkout:
 
 ```bash
 npm install

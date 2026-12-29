@@ -118,11 +118,22 @@ describe('desktop CLI provider setup', () => {
     });
   });
 
-  it('adds CLI install directories to PATH without duplicating entries', () => {
-    const first = buildPathWithDirectory(['C:\\Tools'], 'C:\\Users\\Clem\\.local\\bin\\');
-    const second = buildPathWithDirectory(first.split(path.delimiter), 'C:\\Users\\Clem\\.local\\bin');
+  it('adds native CLI install directories to PATH without duplicating entries', () => {
+    const existing = path.join(os.homedir(), 'Tools');
+    const directory = path.join(os.homedir(), '.local', 'bin');
+    const first = buildPathWithDirectory([existing], directory + path.sep);
+    const second = buildPathWithDirectory(first.split(path.delimiter), directory);
 
-    expect(second.split(path.delimiter).filter((entry) => entry.toLowerCase() === 'c:\\users\\clem\\.local\\bin')).toHaveLength(1);
+    expect(first.split(path.delimiter)).toEqual([existing, directory]);
+    expect(second.split(path.delimiter)).toEqual([existing, directory]);
+  });
+
+  it('uses the native platform’s case sensitivity when deduplicating PATH', () => {
+    const directory = path.join(os.homedir(), 'OctaveTestBin');
+    const alternative = directory.toLowerCase();
+    const result = buildPathWithDirectory([directory], alternative).split(path.delimiter);
+
+    expect(result).toEqual(process.platform === 'win32' ? [directory] : [directory, alternative]);
   });
 
   it('reports account and model validation as unknown until the CLI is installed', async () => {

@@ -24,6 +24,19 @@ afterEach(async () => {
 });
 
 describe('Electron desktop runtime', () => {
+  it('keeps the desktop packaging runtime and Forge versions aligned with the root package', () => {
+    const root = require('../package.json');
+    const desktop = require('../desktop/app/package.json');
+    const config = require('../desktop/app/forge.config.cjs');
+    const { api } = require('@electron-forge/core');
+
+    expect(desktop.devDependencies.electron).toBe(root.devDependencies.electron);
+    expect(config.packagerConfig.electronVersion).toBe(root.devDependencies.electron);
+    expect(desktop.devDependencies['@electron-forge/cli']).toBe(root.devDependencies['@electron-forge/cli']);
+    expect(typeof api.package).toBe('function');
+    expect(typeof api.make).toBe('function');
+  }, 30_000);
+
   it('reserves a loopback port and waits for the local app', async () => {
     const port = await findOpenPort();
     expect(port).toBeGreaterThan(0);

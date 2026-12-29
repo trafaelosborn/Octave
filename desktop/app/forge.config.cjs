@@ -1,11 +1,12 @@
 const path = require('node:path');
+const { devDependencies } = require('./package.json');
 
 module.exports = {
   packagerConfig: {
     appBundleId: 'com.trafaelosborn.octave',
     appCategoryType: 'public.app-category-type.productivity',
     asar: true,
-    electronVersion: '43.1.1',
+    electronVersion: devDependencies.electron,
     executableName: 'Octave',
     extraResource: [path.join(__dirname, 'runtime')],
     ignore: [

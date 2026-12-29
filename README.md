@@ -34,7 +34,7 @@ It began as the research environment inside [Doris](https://github.com/trafaelos
 
 Requirements:
 
-- Node.js 20 or newer
+- Node.js 24.22.1 or newer in the Node 24 LTS line
 - Optional: [Ollama](https://ollama.com/) for local inference
 - Optional: an Anthropic API key
 - Optional: `pdflatex`, `lualatex`, or `tectonic` for PDF compilation

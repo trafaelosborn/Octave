@@ -55,7 +55,7 @@
     "prepack": "npm run build:lib"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24.22.1 <25"
   },
   "keywords": [
     "research",
@@ -74,10 +74,10 @@
   },
   "homepage": "https://github.com/trafaelosborn/Octave#readme",
   "dependencies": {
-    "katex": "^0.18.0",
-    "next": "^16.2.10",
-    "officeparser": "^7.3.0",
-    "pdfjs-dist": "^6.1.200",
+    "katex": "^0.18.10",
+    "next": "^16.5.3",
+    "officeparser": "^8.9.1",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-markdown": "^10.1.0",
@@ -87,19 +87,21 @@
     "yazl": "^3.3.1"
   },
   "overrides": {
-    "postcss": "^8.5.19"
+    "postcss": "^8.5.19",
+    "katex": "$katex"
   },
   "devDependencies": {
-    "@electron-forge/cli": "^7.11.2",
-    "@electron-forge/maker-squirrel": "^7.11.2",
-    "@electron-forge/maker-zip": "^7.11.2",
+    "@electron-forge/cli": "8.1.2",
+    "@electron-forge/maker-squirrel": "8.1.2",
+    "@electron-forge/maker-zip": "8.1.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/yazl": "^3.3.1",
-    "electron": "^43.1.1",
+    "electron": "43.10.1",
     "tsx": "^4.23.1",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.12",
+    "@electron-forge/core": "8.1.2"
   }
 }

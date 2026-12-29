@@ -21,7 +21,7 @@ describe('citation acquisition', () => {
     workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'octave-acquire-'));
     parseOfficeMock.mockReset();
     parseOfficeMock.mockResolvedValue({
-      toText: () => 'Methods establish the invariant.\n\nResults confirm the primary claim.',
+      to: async () => ({ value: 'Methods establish the invariant.\n\nResults confirm the primary claim.', messages: [] }),
       warnings: [],
     });
   });
